@@ -36,7 +36,7 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
-HOST_VERSION = "0.4.0"
+HOST_VERSION = "0.4.1"
 NATIVE_HOST_NAME = "com.clipdock.host"
 PREV_NATIVE_HOST_NAME = "com.redclipper.host"
 LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
