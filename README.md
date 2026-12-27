@@ -2,11 +2,9 @@
 
 在小红书（`xiaohongshu.com` / `rednote.com`）与抖音（`douyin.com`）网页端一键复制作品（20 字段）或作者（13 字段）。**不用选模式、不用装环境，加载即用**；需要存记录、导出表格、SQLite 或接 AI Agent 时再按需使用。数据全留本机，不上传第三方服务器。
 
-> 原名 RedClipper（仓库名、CLI 命令 `redclipper`、本机桥接与扩展 ID 保持不变，老用户可平滑升级）。
-
 ## 一句话让 AI 帮你装
 
-> 帮我安装这个开源浏览器扩展：https://github.com/readercyl/RedClipper
+> 帮我安装这个开源浏览器扩展：https://github.com/readercyl/ClipDock
 > 只需复制的话加 `--extension-only` 下载解压即可；需要本地库 / SQLite / CLI 再跑完整安装脚本，然后把扩展目录路径发我加载到 Chrome。
 
 ## 怎么用（按需取用，零强制）
@@ -15,14 +13,14 @@
 | --- | --- | --- |
 | **只复制** | 点开笔记/博主 → 右上角直接点 **`复制笔记`** / **`复制博主`**（支持文本 / TSV / CSV / JSON） | 不需要 |
 | **顺手暂存 & 导出** | 点旁边的 **`暂存`** 存在浏览器里，设置页可导出 JSON / CSV | 不需要 |
-| **本地库 / SQLite / AI 联动** | 运行一次 `install.sh` / `install.ps1`，自动同步 `cases.json`、`creators.json` 与 `redclipper.db`（支持 `redclipper sql` 只读查询） | 运行一次 |
+| **本地库 / SQLite / AI 联动** | 运行一次 `install.sh` / `install.ps1`，自动同步 `cases.json`、`creators.json` 与 `clipdock.db`（支持 `clipdock sql` 只读查询） | 运行一次 |
 
 ## 安装
 
-- **最简单（免 Node / 免脚本）**：从 [GitHub Releases](https://github.com/readercyl/RedClipper/releases) 下载最新 zip 解压 → 打开 `chrome://extensions` 开启「开发者模式」→ 「加载已解压的扩展程序」选该文件夹。
+- **最简单（免 Node / 免脚本）**：从 [GitHub Releases](https://github.com/readercyl/ClipDock/releases) 下载最新 zip 解压 → 打开 `chrome://extensions` 开启「开发者模式」→ 「加载已解压的扩展程序」选该文件夹。
 - **macOS / Linux 一键安装**（仅解压扩展加 `-s -- --extension-only`）：
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/readercyl/RedClipper/main/scripts/install-from-release.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/readercyl/ClipDock/main/scripts/install-from-release.sh | bash
   ```
 - **Windows 注册本机桥接**（可选）：`powershell -ExecutionPolicy Bypass -File "<解压目录>\host\install.ps1"`
 - **源码编译**：`npm install && npm test && npm run test:package`

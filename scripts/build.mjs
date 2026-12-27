@@ -35,10 +35,10 @@ await cp("src/popup/styles.css", "dist/popup/styles.css")
 await cp("src/options/index.html", "dist/options/index.html")
 await cp("src/options/styles.css", "dist/options/styles.css")
 
-if (existsSync("cli/redclipper.py")) {
+if (existsSync("cli/clipdock.py")) {
   await mkdir("dist/host", { recursive: true })
-  await cp("cli/redclipper.py", "dist/host/redclipper.py")
-  await chmod("dist/host/redclipper.py", 0o755)
+  await cp("cli/clipdock.py", "dist/host/clipdock.py")
+  await chmod("dist/host/clipdock.py", 0o755)
 }
 if (existsSync("scripts/install.sh")) {
   await mkdir("dist/host", { recursive: true })

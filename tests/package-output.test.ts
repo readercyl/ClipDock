@@ -15,8 +15,8 @@ function deriveExtensionIdFromPemBase64(keyBase64: string): string {
 describe("package output verification", () => {
   it("packages extension dist, host scripts, sha256, and matching pinned ID", () => {
     const pkg = JSON.parse(readFileSync(resolve("package.json"), "utf8")) as { version: string }
-    const zipPath = resolve(`artifacts/RedClipper-v${pkg.version}.zip`)
-    const shaPath = resolve(`artifacts/RedClipper-v${pkg.version}.zip.sha256`)
+    const zipPath = resolve(`artifacts/ClipDock-v${pkg.version}.zip`)
+    const shaPath = resolve(`artifacts/ClipDock-v${pkg.version}.zip.sha256`)
 
     expect(existsSync(zipPath)).toBe(true)
     expect(existsSync(shaPath)).toBe(true)
@@ -40,7 +40,7 @@ describe("package output verification", () => {
     expect(entries).toContain("content/index.js")
     expect(entries).toContain("popup/index.html")
     expect(entries).toContain("options/index.html")
-    expect(entries).toContain("host/redclipper.py")
+    expect(entries).toContain("host/clipdock.py")
     expect(entries).toContain("host/install.sh")
     expect(entries).toContain("host/install.ps1")
     expect(entries).toContain("host/SKILL.md")

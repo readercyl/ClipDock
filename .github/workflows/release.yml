@@ -23,7 +23,7 @@ jobs:
       - run: npm run test:package
       - uses: actions/upload-artifact@v4
         with:
-          name: RedClipper-${{ github.sha }}
+          name: ClipDock-${{ github.sha }}
           path: |
             artifacts/*.zip
             artifacts/*.sha256
@@ -31,4 +31,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" artifacts/*.zip artifacts/*.sha256 --notes-file "release-notes/$GITHUB_REF_NAME.md" --title "RedClipper $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" artifacts/*.zip artifacts/*.sha256 --notes-file "release-notes/$GITHUB_REF_NAME.md" --title "ClipDock $GITHUB_REF_NAME"

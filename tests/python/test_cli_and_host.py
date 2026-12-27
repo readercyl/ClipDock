@@ -12,12 +12,12 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-CLI_PATH = Path(__file__).resolve().parents[2] / "cli" / "redclipper.py"
+CLI_PATH = Path(__file__).resolve().parents[2] / "cli" / "clipdock.py"
 
 
 def load_cli(config_dir: Path):
-    os.environ["REDCLIPPER_CONFIG_DIR"] = str(config_dir)
-    spec = importlib.util.spec_from_file_location("redclipper_test", CLI_PATH)
+    os.environ["CLIPDOCK_CONFIG_DIR"] = str(config_dir)
+    spec = importlib.util.spec_from_file_location("clipdock_test", CLI_PATH)
     mod = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(mod)
@@ -34,7 +34,7 @@ class TestRedClipperCli(unittest.TestCase):
         self.rc = load_cli(self.cfg_dir)
 
     def tearDown(self) -> None:
-        os.environ.pop("REDCLIPPER_CONFIG_DIR", None)
+        os.environ.pop("CLIPDOCK_CONFIG_DIR", None)
         os.environ.pop("REDCLIPPER_SKIP_BROWSER_SCAN", None)
         self.tmp.cleanup()
 
@@ -357,15 +357,15 @@ class TestRedClipperCli(unittest.TestCase):
         (inst / "manifest.json").write_text(json.dumps({"version": "0.1.0", "name": "RedClipper"}), encoding="utf-8")
         (inst / "marker.txt").write_text("old", encoding="utf-8")
 
-        new_zip = self.root / "RedClipper-v0.2.0.zip"
+        new_zip = self.root / "ClipDock-v0.2.0.zip"
         with zipfile.ZipFile(new_zip, "w") as zf:
             zf.writestr("manifest.json", json.dumps({"version": "0.2.0", "name": "RedClipper"}))
             zf.writestr("marker.txt", "new")
 
         good_sha = self.root / "good.sha256"
-        good_sha.write_text(hashlib.sha256(new_zip.read_bytes()).hexdigest() + "  RedClipper-v0.2.0.zip\n")
+        good_sha.write_text(hashlib.sha256(new_zip.read_bytes()).hexdigest() + "  ClipDock-v0.2.0.zip\n")
         bad_sha = self.root / "bad.sha256"
-        bad_sha.write_text("0" * 64 + "  RedClipper-v0.2.0.zip\n")
+        bad_sha.write_text("0" * 64 + "  ClipDock-v0.2.0.zip\n")
 
         with self.assertRaises(RuntimeError):
             self.rc.apply_zip_update(inst, "0.2.0", str(new_zip), str(bad_sha))
@@ -388,7 +388,7 @@ class TestRedClipperCli(unittest.TestCase):
             self.rc.apply_zip_update(
                 inst,
                 "0.2.0",
-                "https://github.com/readercyl/RedClipper/releases/download/v0.2.0/RedClipper-v0.2.0.zip",
+                "https://github.com/readercyl/ClipDock/releases/download/v0.2.0/ClipDock-v0.2.0.zip",
                 "",
             )
         self.assertIn("SHA-256", str(ctx.exception))
@@ -492,7 +492,7 @@ class TestRedClipperCli(unittest.TestCase):
         with mock.patch.object(sys, "stdout", skill_out):
             rc_skill = self.rc.main(["skill"])
         self.assertEqual(rc_skill, 0)
-        self.assertIn("redclipper status --json", skill_out.getvalue())
+        self.assertIn("clipdock status --json", skill_out.getvalue())
 
         # Fresh install_native_host writes public host manifest without legacy qingcheng file
         ext_dir = self.root / "ext_pub"
@@ -503,10 +503,10 @@ class TestRedClipperCli(unittest.TestCase):
         with mock.patch.object(Path, "home", return_value=fake_home), mock.patch.object(sys, "platform", "darwin"):
             inst_res = self.rc.install_native_host(extension_dir=str(ext_dir), data_dir=str(self.data_dir), install_skill=True)
         chrome_nm = fake_home / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
-        self.assertTrue((chrome_nm / "com.redclipper.host.json").is_file())
+        self.assertTrue((chrome_nm / "com.clipdock.host.json").is_file())
         self.assertFalse((chrome_nm / "com.qingcheng.redclipper.json").exists())
         self.assertEqual(Path(inst_res["skill_path"]).name, "SKILL.md")
-        self.assertTrue((fake_home / ".agents/skills/redclipper/SKILL.md").is_file())
+        self.assertTrue((fake_home / ".agents/skills/clipdock/SKILL.md").is_file())
 
     def test_sqlite_sync_readonly_sql_import_batch_and_cross_platform_paths(self) -> None:
         cfg = self.rc.save_config({"data_dir": str(self.data_dir), "available_scopes": ["主号", "副号"]})
@@ -543,7 +543,7 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(batch["data"]["synced_notes"], 1)
         self.assertEqual(batch["data"]["synced_creators"], 1)
 
-        db_path = self.data_dir / "redclipper.db"
+        db_path = self.data_dir / "clipdock.db"
         self.assertTrue(db_path.is_file())
 
         qres = self.rc.query_sqlite_readonly(
@@ -581,7 +581,7 @@ class TestRedClipperCli(unittest.TestCase):
         data_dir.mkdir(parents=True, exist_ok=True)
         cfg["data_dir"] = str(data_dir)
         cfg["save_raw"] = False
-        db_path = data_dir / "redclipper.db"
+        db_path = data_dir / "clipdock.db"
 
         # Seed a legacy SQLite DB without `platform` column to verify idempotent ALTER TABLE migration
         with sqlite3.connect(str(db_path)) as conn:

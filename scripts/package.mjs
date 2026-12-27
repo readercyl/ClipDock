@@ -12,7 +12,7 @@ if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
 execFileSync("npm", ["run", "build"], { stdio: "inherit" })
 await mkdir("artifacts", { recursive: true })
 
-const archiveName = `RedClipper-v${version}.zip`
+const archiveName = `ClipDock-v${version}.zip`
 const archive = resolve(`artifacts/${archiveName}`)
 const shaFile = resolve(`artifacts/${archiveName}.sha256`)
 await rm(archive, { force: true })

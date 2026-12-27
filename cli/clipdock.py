@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RedClipper local bridge, Chrome Native Messaging host, CLI, and GitHub updater.
+"""ClipDock local bridge, Chrome Native Messaging host, CLI, and GitHub updater.
 
 Pure Python 3 stdlib (zero third-party runtime dependencies).
 """
@@ -37,12 +37,13 @@ except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
 HOST_VERSION = "0.4.0"
-NATIVE_HOST_NAME = "com.redclipper.host"
+NATIVE_HOST_NAME = "com.clipdock.host"
+PREV_NATIVE_HOST_NAME = "com.redclipper.host"
 LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
-DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
+DEFAULT_GITHUB_REPO = "readercyl/ClipDock"
 
-CONFIG_DIR = Path(os.environ.get("REDCLIPPER_CONFIG_DIR", str(Path.home() / ".config" / "redclipper"))).expanduser()
+CONFIG_DIR = Path(os.environ.get("CLIPDOCK_CONFIG_DIR") or os.environ.get("REDCLIPPER_CONFIG_DIR") or str(Path.home() / ".config" / "clipdock")).expanduser()
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
 DEFAULT_PUBLIC_SCOPES = ("默认分组",)
@@ -259,7 +260,7 @@ def _chromium_browser_bases() -> List[Tuple[str, Path]]:
 
 
 def detect_browser_extension_dirs() -> List[Dict[str, str]]:
-    if os.environ.get("REDCLIPPER_SKIP_BROWSER_SCAN") == "1":
+    if os.environ.get("CLIPDOCK_SKIP_BROWSER_SCAN") == "1" or os.environ.get("REDCLIPPER_SKIP_BROWSER_SCAN") == "1":
         return []
     seen_paths = set()
     results: List[Dict[str, str]] = []
@@ -303,7 +304,7 @@ def detect_browser_extension_dirs() -> List[Dict[str, str]]:
 
 def default_config() -> Dict[str, Any]:
     return {
-        "data_dir": str((Path.home() / "RedClipperData").resolve()),
+        "data_dir": str((Path.home() / "ClipDockData").resolve()),
         "raw_dir": "",
         "save_raw": True,
         "default_scope": "auto",
@@ -451,7 +452,8 @@ def resolve_raw_dir(cfg: Dict[str, Any], data_dir: Path) -> Path:
     if custom:
         return Path(custom).expanduser().resolve()
     if detect_data_mode(data_dir) == "workbench":
-        return data_dir / ".ai" / "redclipper_raw"
+        legacy = data_dir / ".ai" / "redclipper_raw"
+        return legacy if legacy.exists() else data_dir / ".ai" / "clipdock_raw"
     return data_dir / "raw"
 
 
@@ -460,8 +462,10 @@ def resolve_db_path(cfg: Dict[str, Any], data_dir: Path) -> Path:
     if custom:
         return Path(custom).expanduser().resolve()
     if detect_data_mode(data_dir) == "workbench":
-        return data_dir / ".ai" / "redclipper.db"
-    return data_dir / "redclipper.db"
+        legacy = data_dir / ".ai" / "redclipper.db"
+        return legacy if legacy.exists() else data_dir / ".ai" / "clipdock.db"
+    legacy = data_dir / "redclipper.db"
+    return legacy if legacy.exists() else data_dir / "clipdock.db"
 
 
 def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
@@ -1547,7 +1551,7 @@ def save_creator_to_dir(
 
 
 def parse_kv_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
-    """Parse structured `字段名：值` text (copied from 社媒助手 or RedClipper) into record dicts."""
+    """Parse structured `字段名：值` text (copied from 社媒助手 or ClipDock) into record dicts."""
     if kind == "note":
         key_map = {
             "笔记ID": "note_id", "笔记id": "note_id", "作品ID": "note_id", "作品id": "note_id", "视频ID": "note_id", "视频id": "note_id",
@@ -1639,7 +1643,7 @@ def check_github_release(github_repo: str, current_version: str) -> Optional[Dic
     api_url = f"https://api.github.com/repos/{github_repo}/releases/latest"
     req = urllib.request.Request(
         api_url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "RedClipper-CLI"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "ClipDock-CLI"},
     )
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
@@ -1656,7 +1660,7 @@ def check_github_release(github_repo: str, current_version: str) -> Optional[Dic
     if parse_semver(ver) <= parse_semver(current_version):
         return None
 
-    expected_zip = f"RedClipper-v{ver}.zip"
+    expected_zip = f"ClipDock-v{ver}.zip"
     expected_sha = f"{expected_zip}.sha256"
     assets = rel.get("assets") or []
     zip_asset = next((a for a in assets if a.get("name") == expected_zip), None)
@@ -1692,12 +1696,12 @@ def apply_zip_update(
     except PermissionError as exc:
         raise RuntimeError(
             "macOS 禁止插件后台子进程访问 Chrome 内部受保护目录（拖入 ZIP 产生的 UnpackedExtensions）。"
-            "请让 Agent 执行 `redclipper update` 代为更新，或在 chrome://extensions 点击「加载已解压的扩展程序」直接加载本机常规目录。"
+            "请让 Agent 执行 `clipdock update` 代为更新，或在 chrome://extensions 点击「加载已解压的扩展程序」直接加载本机常规目录。"
         ) from exc
     if not valid_dir:
         raise ValueError(f"无效的扩展安装目录: {install_dir}")
 
-    with tempfile.TemporaryDirectory(prefix="redclipper-upd-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="clipdock-upd-") as tmp:
         tmp_path = Path(tmp)
         zip_path = tmp_path / "update.zip"
 
@@ -1705,7 +1709,7 @@ def apply_zip_update(
             _validate_release_url(zip_source)
             if not sha256_source:
                 raise RuntimeError("远程更新必须提供 SHA-256 校验文件")
-            req = urllib.request.Request(zip_source, headers={"User-Agent": "RedClipper-Updater"})
+            req = urllib.request.Request(zip_source, headers={"User-Agent": "ClipDock-Updater"})
             with urllib.request.urlopen(req, timeout=30) as resp:
                 zip_path.write_bytes(resp.read())
         else:
@@ -1717,7 +1721,7 @@ def apply_zip_update(
         if sha256_source:
             if sha256_source.startswith(("http://", "https://")):
                 _validate_release_url(sha256_source)
-                req = urllib.request.Request(sha256_source, headers={"User-Agent": "RedClipper-Updater"})
+                req = urllib.request.Request(sha256_source, headers={"User-Agent": "ClipDock-Updater"})
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     sha_text = resp.read().decode("utf-8").strip()
             else:
@@ -1756,7 +1760,7 @@ def apply_zip_update(
         except PermissionError as exc:
             raise RuntimeError(
                 "macOS 禁止插件后台子进程覆写 Chrome 内部受保护目录（UnpackedExtensions）。"
-                "请让 Agent 执行 `redclipper update` 代为更新，或改用「加载已解压的扩展程序」直接加载本机常规目录。"
+                "请让 Agent 执行 `clipdock update` 代为更新，或改用「加载已解压的扩展程序」直接加载本机常规目录。"
             ) from exc
         try:
             for item in list(install_dir.iterdir()):
@@ -1771,7 +1775,7 @@ def apply_zip_update(
                 else:
                     shutil.copy2(item, dst)
             # Ensure host scripts stay executable
-            for exe in (install_dir / "host" / "redclipper.py", install_dir / "host" / "install.sh"):
+            for exe in (install_dir / "host" / "clipdock.py", install_dir / "host" / "install.sh"):
                 if exe.is_file():
                     exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         except Exception:
@@ -1797,8 +1801,8 @@ def _install_agent_skill_files(skill_source: Path) -> List[str]:
     installed: List[str] = []
     content = skill_source.read_text(encoding="utf-8")
     candidates = [
-        Path.home() / ".agents" / "skills" / "redclipper",
-        Path.home() / ".claude" / "skills" / "redclipper",
+        Path.home() / ".agents" / "skills" / "clipdock",
+        Path.home() / ".claude" / "skills" / "clipdock",
     ]
     for idx, skill_dir in enumerate(candidates):
         if idx > 0 and not skill_dir.parent.exists():
@@ -1823,7 +1827,7 @@ def install_native_host(
     if not ext_path.is_dir() or not (ext_path / "manifest.json").is_file():
         raise ValueError(f"未找到有效扩展目录（缺少 manifest.json）: {ext_path}")
 
-    script_in_ext = ext_path / "host" / "redclipper.py"
+    script_in_ext = ext_path / "host" / "clipdock.py"
     target_script = script_in_ext if script_in_ext.is_file() else Path(__file__).resolve()
     py_exe = sys.executable or "/usr/bin/python3"
 
@@ -1840,7 +1844,7 @@ def install_native_host(
             f'"{py_exe}" "{target_script}" native-host\r\n',
             encoding="utf-8",
         )
-        cli_bin = cli_dir / "redclipper.cmd"
+        cli_bin = cli_dir / "clipdock.cmd"
         cli_bin.write_text(
             "@echo off\r\n"
             "set PYTHONPATH=\r\n"
@@ -1849,7 +1853,7 @@ def install_native_host(
         )
         host_manifest = {
             "name": NATIVE_HOST_NAME,
-            "description": "RedClipper Local Benchmark Bridge & Updater",
+            "description": "ClipDock Local Benchmark Bridge & Updater",
             "path": str(wrapper_path),
             "type": "stdio",
             "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
@@ -1879,7 +1883,7 @@ def install_native_host(
         )
         wrapper_path.chmod(0o755)
 
-        cli_bin = cli_dir / "redclipper"
+        cli_bin = cli_dir / "clipdock"
         cli_bin.write_text(
             "#!/bin/sh\n"
             f'exec env -u PYTHONPATH "{py_exe}" "{target_script}" "$@"\n',
@@ -1889,7 +1893,7 @@ def install_native_host(
 
         host_manifest = {
             "name": NATIVE_HOST_NAME,
-            "description": "RedClipper Local Benchmark Bridge & Updater",
+            "description": "ClipDock Local Benchmark Bridge & Updater",
             "path": str(wrapper_path),
             "type": "stdio",
             "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
@@ -2146,7 +2150,7 @@ def print_result(data: Any, as_json: bool) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="redclipper", description="RedClipper CLI 与本机对标库管理")
+    parser = argparse.ArgumentParser(prog="clipdock", description="ClipDock CLI 与本机对标库管理")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("native-host", help="运行 Chrome Native Messaging 宿主")
@@ -2224,7 +2228,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_upd.add_argument("--version", default="")
     p_upd.add_argument("--json", action="store_true")
 
-    p_inst = sub.add_parser("install-host", help="注册 Chrome Native Messaging 与 redclipper CLI")
+    p_inst = sub.add_parser("install-host", help="注册 Chrome Native Messaging 与 clipdock CLI")
     p_inst.add_argument("--extension-dir")
     p_inst.add_argument("--data-dir")
     p_inst.add_argument("--install-skill", action="store_true", help="同时安装通用 SKILL.md 到本地智能体技能目录")
@@ -2284,7 +2288,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.sync_browser_dir:
                 bdirs = detect_browser_extension_dirs()
                 if not bdirs:
-                    raise ValueError("未在本机 Chromium 浏览器中检测到已加载的 RedClipper 扩展目录")
+                    raise ValueError("未在本机 Chromium 浏览器中检测到已加载的 ClipDock 扩展目录")
                 patch["install_dir"] = bdirs[0]["path"]
             if args.install_dir is not None:
                 patch["install_dir"] = args.install_dir

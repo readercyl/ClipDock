@@ -23,7 +23,8 @@ import type {
 } from "../shared/types"
 import { checkGitHubUpdate } from "../shared/updater"
 
-export const NATIVE_HOST_NAME = "com.redclipper.host"
+export const NATIVE_HOST_NAME = "com.clipdock.host"
+const PREV_NATIVE_HOST_NAME = "com.redclipper.host"
 const LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 const UPDATE_ALARM_NAME = "redclipper-update-check"
 const STORAGE_RECENT_KEY = "redclipper_recent_clips"
@@ -121,14 +122,15 @@ class NativePortClient {
       const errMsg = chrome.runtime.lastError?.message || ""
       if (
         !this.receivedAnyMessage &&
-        hostName === NATIVE_HOST_NAME &&
+        (hostName === NATIVE_HOST_NAME || hostName === PREV_NATIVE_HOST_NAME) &&
         /not found/i.test(errMsg) &&
         this.pending.size > 0
       ) {
-        this.activeHostName = LEGACY_NATIVE_HOST_NAME
+        const nextHost = hostName === NATIVE_HOST_NAME ? PREV_NATIVE_HOST_NAME : LEGACY_NATIVE_HOST_NAME
+        this.activeHostName = nextHost
         this.port = null
         try {
-          const fallbackPort = this.ensurePort(LEGACY_NATIVE_HOST_NAME)
+          const fallbackPort = this.ensurePort(nextHost)
           const pendingIds = [...this.fifo]
           // Re-send already queued calls via legacy alias without failing the caller.
           for (const pid of pendingIds) {
@@ -201,8 +203,9 @@ function sendNativeOneShot<T>(
       chrome.runtime.sendNativeMessage(hostName, { action, payload }, (resp: unknown) => {
         const lastErr = chrome.runtime.lastError
         if (lastErr) {
-          if (hostName === NATIVE_HOST_NAME && /not found/i.test(lastErr.message || "")) {
-            void sendNativeOneShot<T>(action, payload, LEGACY_NATIVE_HOST_NAME).then(resolve)
+          if ((hostName === NATIVE_HOST_NAME || hostName === PREV_NATIVE_HOST_NAME) && /not found/i.test(lastErr.message || "")) {
+            const nextHost = hostName === NATIVE_HOST_NAME ? PREV_NATIVE_HOST_NAME : LEGACY_NATIVE_HOST_NAME
+            void sendNativeOneShot<T>(action, payload, nextHost).then(resolve)
             return
           }
           resolve({

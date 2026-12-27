@@ -231,7 +231,7 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
-    el<HTMLInputElement>("#github-repo").value = cfg.github_repo || "readercyl/RedClipper"
+    el<HTMLInputElement>("#github-repo").value = cfg.github_repo || "readercyl/ClipDock"
     el<HTMLInputElement>("#save-raw").checked = cfg.save_raw !== false
     detectedBrowserDir = res.data.browserInstallDir || ""
     el("#install-cmd").textContent = buildInstallCommand(cfg.install_dir || detectedBrowserDir)
@@ -457,7 +457,7 @@ async function init(): Promise<void> {
       data_dir: el<HTMLInputElement>("#data-dir").value.trim(),
       install_dir: el<HTMLInputElement>("#install-dir").value.trim(),
       raw_dir: el<HTMLInputElement>("#raw-dir").value.trim(),
-      github_repo: el<HTMLInputElement>("#github-repo").value.trim() || "readercyl/RedClipper",
+      github_repo: el<HTMLInputElement>("#github-repo").value.trim() || "readercyl/ClipDock",
       available_scopes: customScopes,
       save_raw: el<HTMLInputElement>("#save-raw").checked,
       default_scope: defaultScope,
