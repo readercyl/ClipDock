@@ -1,11 +1,13 @@
 import { iconBookmarkPlus, iconCopy, iconFolder, iconSettings } from "../shared/icons"
 import type { BridgeResponse, SaveClipResult, SummaryResponse } from "../shared/messages"
+import { detectPlatformFromUrl, inferRecordPlatform, resolvePlatformLabel } from "../shared/platform"
 import { loadPreferences } from "../shared/prefs"
 import { compareVersions } from "../shared/semver"
 import type {
   AccountScopeChoice,
   LookupItemResult,
   NativeBridgeStatus,
+  PlatformId,
   RecentClipItem,
   UpdateInfo
 } from "../shared/types"
@@ -86,22 +88,24 @@ function renderRecent(items: RecentClipItem[]): void {
   const list = el("#recent-list")
   el("#recent-count").textContent = `${items.length} 条`
   if (!items.length) {
-    list.innerHTML = '<div class="recent-empty">暂无记录，去小红书笔记或博主页点一次采集</div>'
+    list.innerHTML = '<div class="recent-empty">暂无记录，去小红书或抖音页面点一次采集</div>'
     return
   }
   list.innerHTML = items
     .slice(0, 3)
     .map((item) => {
-      const kindLbl = item.kind === "note" ? "笔记" : "博主"
+      const plat = inferRecordPlatform({ platform: item.platform, id: item.id, url: item.url })
+      const platLbl = resolvePlatformLabel(plat)
+      const kindLbl = plat === "douyin" ? (item.kind === "note" ? "作品" : "作者") : item.kind === "note" ? "笔记" : "博主"
       const title = escHtml(item.title)
-      const sub = `${kindLbl} · ${escHtml(item.accountScope)}${item.subtitle ? ` · ${escHtml(item.subtitle)}` : ""}`
+      const sub = `${platLbl} · ${kindLbl} · ${escHtml(item.accountScope)}${item.subtitle ? ` · ${escHtml(item.subtitle)}` : ""}`
       return `
         <div class="recent-item">
           <div class="recent-main">
             <div class="recent-title" title="${title}">${title}</div>
             <div class="recent-meta">${sub}</div>
           </div>
-          <span class="tag">${kindLbl}</span>
+          <span class="tag">${platLbl}</span>
         </div>
       `
     })
@@ -208,11 +212,12 @@ async function init(): Promise<void> {
   const tab = tabs[0]
   activeTabId = tab?.id
   const tabUrl = tab?.url || ""
-  const isXhs = /^https:\/\/(www\.)?(xiaohongshu|rednote)\.com\//.test(tabUrl)
-  if (!activeTabId || !isXhs) {
-    el("#page-kind-tag").textContent = "非小红书页"
-    el("#page-title").textContent = "当前标签页不是小红书"
-    el("#page-sub").textContent = "打开任意小红书笔记详情或博主主页即可一键复制。"
+  const platform: PlatformId | null = detectPlatformFromUrl(tabUrl)
+  const platName = platform ? resolvePlatformLabel(platform) : ""
+  if (!activeTabId || !platform) {
+    el("#page-kind-tag").textContent = "不支持的页面"
+    el("#page-title").textContent = "当前标签页不是小红书或抖音"
+    el("#page-sub").textContent = "打开任意小红书笔记／博主主页，或抖音作品／作者主页即可一键采集。"
     return
   }
 
@@ -221,27 +226,25 @@ async function init(): Promise<void> {
       type: "GET_PAGE_SUMMARY"
     })) as SummaryResponse
     if (!summaryRes?.ok) {
-      throw new Error(summaryRes?.error || "页面脚本尚未就绪，请刷新小红书页面")
+      throw new Error(summaryRes?.error || `页面脚本尚未就绪，请刷新${platName}页面`)
     }
     const s = summaryRes.summary
     if (s.kind === "unsupported") {
-      el("#page-kind-tag").textContent = "小红书页面"
-      el("#page-title").textContent = "请进入具体笔记或博主主页"
+      el("#page-kind-tag").textContent = `${platName}页面`
+      el("#page-title").textContent =
+        platform === "douyin" ? "请进入具体作品或作者主页" : "请进入具体笔记或博主主页"
       el("#page-sub").textContent = s.subtitle
       return
     }
-    el("#page-kind-tag").textContent = s.kind === "note" ? "笔记详情" : "博主主页"
+    const itemNoun = platform === "douyin" ? (s.kind === "note" ? "作品" : "作者") : s.kind === "note" ? "笔记" : "博主"
+    el("#page-kind-tag").textContent = `${platName} · ${itemNoun}`
     el("#page-kind-tag").className = "tag xhs"
     el("#page-id-text").textContent = s.id
-    el("#page-title").textContent = s.title || (s.kind === "note" ? "小红书笔记" : "小红书博主")
+    el("#page-title").textContent = s.title || `${platName}${itemNoun}`
     el("#page-sub").textContent = s.ready ? s.subtitle : s.error || "可尝试点击提取"
     el("#collect-controls").hidden = false
     el("#ad-row").hidden = !isLibraryActive || s.kind !== "note"
-    if (s.kind === "creator") {
-      copyBtn.innerHTML = `${iconCopy(14)}<span>复制博主信息</span>`
-    } else {
-      copyBtn.innerHTML = `${iconCopy(14)}<span>复制笔记信息</span>`
-    }
+    copyBtn.innerHTML = `${iconCopy(14)}<span>复制${itemNoun}信息</span>`
 
     if (isLibraryActive) {
       const lookupRes = (await chrome.runtime.sendMessage({
@@ -268,7 +271,7 @@ async function init(): Promise<void> {
     }
   } catch (err) {
     el("#page-kind-tag").textContent = "需刷新"
-    el("#page-title").textContent = "请先刷新当前小红书标签页"
+    el("#page-title").textContent = `请先刷新当前${platName}标签页`
     el("#page-sub").textContent = err instanceof Error ? err.message : "页面尚未注入采集脚本"
     return
   }

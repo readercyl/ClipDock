@@ -20,17 +20,17 @@ describe("public agent prompts and skill markdown", () => {
       mode: "folder",
       dataDir: "/tmp/MyClips",
       rawDir: "/tmp/MyClips/raw",
-      installDir: "/tmp/RedClipperExt",
+      installDir: "/tmp/ClipDockExt",
       scopes: ["主号", "副号"],
-      githubRepo: "readercyl/RedClipper"
+      githubRepo: "readercyl/ClipDock"
     })
     expect(libPrompt).toContain("/tmp/MyClips/cases.json")
     expect(libPrompt).toContain("/tmp/MyClips/creators.json")
-    expect(libPrompt).toContain("/tmp/MyClips/redclipper.db")
-    expect(libPrompt).toContain("redclipper sql")
+    expect(libPrompt).toContain("/tmp/MyClips/clipdock.db")
+    expect(libPrompt).toContain("clipdock sql")
     expect(libPrompt).toContain("/tmp/MyClips/raw/")
     expect(libPrompt).toContain("主号 / 副号")
-    expect(libPrompt).toContain("redclipper skill")
+    expect(libPrompt).toContain("clipdock skill")
     expect(libPrompt).not.toMatch(/青城|chenyilin/)
 
     const setupPrompt = buildAgentPrompt("setup", {
@@ -38,11 +38,11 @@ describe("public agent prompts and skill markdown", () => {
       installDir: "/Users/demo/ext",
       dataDir: "/Users/demo/Bench",
       scopes: ["默认分组"],
-      githubRepo: "example/RedClipper"
+      githubRepo: "example/ClipDock"
     })
     expect(setupPrompt).toContain('bash "/Users/demo/ext/host/install.sh"')
     expect(setupPrompt).toContain("install-from-release.sh")
-    expect(setupPrompt).toContain("example/RedClipper")
+    expect(setupPrompt).toContain("example/ClipDock")
     expect(setupPrompt).toContain("/Users/demo/ext/host/SKILL.md")
 
     const clipPrompt = buildAgentPrompt("clipboard", {

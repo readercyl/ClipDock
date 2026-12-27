@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="${REDCLIPPER_GITHUB_REPO:-readercyl/RedClipper}"
-INSTALL_DIR="${REDCLIPPER_INSTALL_DIR:-$HOME/.local/share/RedClipper/extension}"
+REPO="${CLIPDOCK_GITHUB_REPO:-${REDCLIPPER_GITHUB_REPO:-readercyl/ClipDock}}"
+INSTALL_DIR="${CLIPDOCK_INSTALL_DIR:-${REDCLIPPER_INSTALL_DIR:-$HOME/.local/share/ClipDock/extension}}"
 DATA_DIR="${REDCLIPPER_DATA_DIR:-}"
 TAG="${REDCLIPPER_TAG:-}"
 EXTENSION_ONLY=0
@@ -52,11 +52,11 @@ if [[ -z "$TAG" ]]; then
 fi
 
 VERSION="${TAG#v}"
-ARCHIVE_NAME="RedClipper-v${VERSION}.zip"
+ARCHIVE_NAME="ClipDock-v${VERSION}.zip"
 ZIP_URL="https://github.com/$REPO/releases/download/$TAG/$ARCHIVE_NAME"
 SHA_URL="${ZIP_URL}.sha256"
 
-echo "正在下载 RedClipper $TAG ..."
+echo "正在下载 ClipDock $TAG ..."
 curl -fsSL "$ZIP_URL" -o "$TMP_DIR/$ARCHIVE_NAME"
 curl -fsSL "$SHA_URL" -o "$TMP_DIR/${ARCHIVE_NAME}.sha256"
 
@@ -77,11 +77,11 @@ mv "$STAGE_DIR" "$INSTALL_DIR.next"
 rm -rf "$INSTALL_DIR"
 mv "$INSTALL_DIR.next" "$INSTALL_DIR"
 
-chmod +x "$INSTALL_DIR/host/redclipper.py" "$INSTALL_DIR/host/install.sh" || true
+chmod +x "$INSTALL_DIR/host/clipdock.py" "$INSTALL_DIR/host/install.sh" || true
 
 if [[ "$EXTENSION_ONLY" -eq 1 ]]; then
   echo ""
-  echo "RedClipper $TAG 扩展文件已就绪（仅复制/纯浏览器模式，未注册本机桥接）："
+  echo "ClipDock $TAG 扩展文件已就绪（仅复制/纯浏览器模式，未注册本机桥接）："
 else
   if [[ -n "$DATA_DIR" ]]; then
     bash "$INSTALL_DIR/host/install.sh" "$DATA_DIR"
@@ -89,7 +89,7 @@ else
     bash "$INSTALL_DIR/host/install.sh"
   fi
   echo ""
-  echo "RedClipper $TAG 已安装就绪！"
+  echo "ClipDock $TAG 已安装就绪！"
 fi
 echo "扩展文件夹：$INSTALL_DIR"
 echo "接下来只需在 Chrome 打开 chrome://extensions -> 打开「开发者模式」-> 点「加载已解压的扩展程序」-> 选择上述路径。"

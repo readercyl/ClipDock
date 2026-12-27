@@ -23,7 +23,8 @@ import type {
 } from "../shared/types"
 import { checkGitHubUpdate } from "../shared/updater"
 
-export const NATIVE_HOST_NAME = "com.redclipper.host"
+export const NATIVE_HOST_NAME = "com.clipdock.host"
+const PREV_NATIVE_HOST_NAME = "com.redclipper.host"
 const LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 const UPDATE_ALARM_NAME = "redclipper-update-check"
 const STORAGE_RECENT_KEY = "redclipper_recent_clips"
@@ -121,14 +122,15 @@ class NativePortClient {
       const errMsg = chrome.runtime.lastError?.message || ""
       if (
         !this.receivedAnyMessage &&
-        hostName === NATIVE_HOST_NAME &&
+        (hostName === NATIVE_HOST_NAME || hostName === PREV_NATIVE_HOST_NAME) &&
         /not found/i.test(errMsg) &&
         this.pending.size > 0
       ) {
-        this.activeHostName = LEGACY_NATIVE_HOST_NAME
+        const nextHost = hostName === NATIVE_HOST_NAME ? PREV_NATIVE_HOST_NAME : LEGACY_NATIVE_HOST_NAME
+        this.activeHostName = nextHost
         this.port = null
         try {
-          const fallbackPort = this.ensurePort(LEGACY_NATIVE_HOST_NAME)
+          const fallbackPort = this.ensurePort(nextHost)
           const pendingIds = [...this.fifo]
           // Re-send already queued calls via legacy alias without failing the caller.
           for (const pid of pendingIds) {
@@ -201,8 +203,9 @@ function sendNativeOneShot<T>(
       chrome.runtime.sendNativeMessage(hostName, { action, payload }, (resp: unknown) => {
         const lastErr = chrome.runtime.lastError
         if (lastErr) {
-          if (hostName === NATIVE_HOST_NAME && /not found/i.test(lastErr.message || "")) {
-            void sendNativeOneShot<T>(action, payload, LEGACY_NATIVE_HOST_NAME).then(resolve)
+          if ((hostName === NATIVE_HOST_NAME || hostName === PREV_NATIVE_HOST_NAME) && /not found/i.test(lastErr.message || "")) {
+            const nextHost = hostName === NATIVE_HOST_NAME ? PREV_NATIVE_HOST_NAME : LEGACY_NATIVE_HOST_NAME
+            void sendNativeOneShot<T>(action, payload, nextHost).then(resolve)
             return
           }
           resolve({
@@ -417,9 +420,10 @@ chrome.runtime.onMessage.addListener(
             const recent = Array.isArray(res.data.recent)
               ? res.data.recent
               : await appendRecentClip({
+                  platform: message.record.platform,
                   kind: "note",
                   id: res.data.id,
-                  title: message.record.title || "无标题笔记",
+                  title: message.record.title || (message.record.platform === "douyin" ? "无标题作品" : "无标题笔记"),
                   subtitle: message.record["user.nickname"] || "",
                   url: message.record.url,
                   accountScope: res.data.account_scope,
@@ -464,6 +468,7 @@ chrome.runtime.onMessage.addListener(
             const recent = Array.isArray(res.data.recent)
               ? res.data.recent
               : await appendRecentClip({
+                  platform: message.record.platform,
                   kind: "creator",
                   id: res.data.id,
                   title: message.record.nickname || message.record.red_id || message.record.user_id,
@@ -573,6 +578,7 @@ chrome.runtime.onMessage.addListener(
             const snap = await exportStandaloneSnapshot()
             const notesPayload = snap.notes.map((n) => ({
               record: {
+                platform: n.platform,
                 note_id: n.note_id,
                 url: n.url,
                 type: n.type,
@@ -600,7 +606,10 @@ chrome.runtime.onMessage.addListener(
             }))
             const creatorsPayload = snap.creators.map((c) => ({
               record: {
+                platform: c.platform,
                 user_id: c.platform_uid,
+                ...(c.sec_uid ? { sec_uid: c.sec_uid } : {}),
+                ...(c.douyin_uid ? { douyin_uid: c.douyin_uid } : {}),
                 url: c.profile_url,
                 pgy_url: c.pgy_url,
                 nickname: c.name,
@@ -611,6 +620,7 @@ chrome.runtime.onMessage.addListener(
                 desc: c.bio,
                 interaction_count: c.likes_saves_count,
                 follows_count: c.following_count,
+                ...(c.notes_count !== null && c.notes_count !== undefined ? { note_count: c.notes_count } : {}),
                 ip_location: c.ip_location,
                 collected_at: c.captured_at ? Date.parse(c.captured_at) || Date.now() : Date.now()
               },

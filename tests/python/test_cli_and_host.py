@@ -12,12 +12,12 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-CLI_PATH = Path(__file__).resolve().parents[2] / "cli" / "redclipper.py"
+CLI_PATH = Path(__file__).resolve().parents[2] / "cli" / "clipdock.py"
 
 
 def load_cli(config_dir: Path):
-    os.environ["REDCLIPPER_CONFIG_DIR"] = str(config_dir)
-    spec = importlib.util.spec_from_file_location("redclipper_test", CLI_PATH)
+    os.environ["CLIPDOCK_CONFIG_DIR"] = str(config_dir)
+    spec = importlib.util.spec_from_file_location("clipdock_test", CLI_PATH)
     mod = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(mod)
@@ -34,7 +34,7 @@ class TestRedClipperCli(unittest.TestCase):
         self.rc = load_cli(self.cfg_dir)
 
     def tearDown(self) -> None:
-        os.environ.pop("REDCLIPPER_CONFIG_DIR", None)
+        os.environ.pop("CLIPDOCK_CONFIG_DIR", None)
         os.environ.pop("REDCLIPPER_SKIP_BROWSER_SCAN", None)
         self.tmp.cleanup()
 
@@ -357,15 +357,15 @@ class TestRedClipperCli(unittest.TestCase):
         (inst / "manifest.json").write_text(json.dumps({"version": "0.1.0", "name": "RedClipper"}), encoding="utf-8")
         (inst / "marker.txt").write_text("old", encoding="utf-8")
 
-        new_zip = self.root / "RedClipper-v0.2.0.zip"
+        new_zip = self.root / "ClipDock-v0.2.0.zip"
         with zipfile.ZipFile(new_zip, "w") as zf:
             zf.writestr("manifest.json", json.dumps({"version": "0.2.0", "name": "RedClipper"}))
             zf.writestr("marker.txt", "new")
 
         good_sha = self.root / "good.sha256"
-        good_sha.write_text(hashlib.sha256(new_zip.read_bytes()).hexdigest() + "  RedClipper-v0.2.0.zip\n")
+        good_sha.write_text(hashlib.sha256(new_zip.read_bytes()).hexdigest() + "  ClipDock-v0.2.0.zip\n")
         bad_sha = self.root / "bad.sha256"
-        bad_sha.write_text("0" * 64 + "  RedClipper-v0.2.0.zip\n")
+        bad_sha.write_text("0" * 64 + "  ClipDock-v0.2.0.zip\n")
 
         with self.assertRaises(RuntimeError):
             self.rc.apply_zip_update(inst, "0.2.0", str(new_zip), str(bad_sha))
@@ -388,7 +388,7 @@ class TestRedClipperCli(unittest.TestCase):
             self.rc.apply_zip_update(
                 inst,
                 "0.2.0",
-                "https://github.com/readercyl/RedClipper/releases/download/v0.2.0/RedClipper-v0.2.0.zip",
+                "https://github.com/readercyl/ClipDock/releases/download/v0.2.0/ClipDock-v0.2.0.zip",
                 "",
             )
         self.assertIn("SHA-256", str(ctx.exception))
@@ -492,7 +492,7 @@ class TestRedClipperCli(unittest.TestCase):
         with mock.patch.object(sys, "stdout", skill_out):
             rc_skill = self.rc.main(["skill"])
         self.assertEqual(rc_skill, 0)
-        self.assertIn("redclipper status --json", skill_out.getvalue())
+        self.assertIn("clipdock status --json", skill_out.getvalue())
 
         # Fresh install_native_host writes public host manifest without legacy qingcheng file
         ext_dir = self.root / "ext_pub"
@@ -503,10 +503,10 @@ class TestRedClipperCli(unittest.TestCase):
         with mock.patch.object(Path, "home", return_value=fake_home), mock.patch.object(sys, "platform", "darwin"):
             inst_res = self.rc.install_native_host(extension_dir=str(ext_dir), data_dir=str(self.data_dir), install_skill=True)
         chrome_nm = fake_home / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
-        self.assertTrue((chrome_nm / "com.redclipper.host.json").is_file())
+        self.assertTrue((chrome_nm / "com.clipdock.host.json").is_file())
         self.assertFalse((chrome_nm / "com.qingcheng.redclipper.json").exists())
         self.assertEqual(Path(inst_res["skill_path"]).name, "SKILL.md")
-        self.assertTrue((fake_home / ".agents/skills/redclipper/SKILL.md").is_file())
+        self.assertTrue((fake_home / ".agents/skills/clipdock/SKILL.md").is_file())
 
     def test_sqlite_sync_readonly_sql_import_batch_and_cross_platform_paths(self) -> None:
         cfg = self.rc.save_config({"data_dir": str(self.data_dir), "available_scopes": ["主号", "副号"]})
@@ -543,7 +543,7 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(batch["data"]["synced_notes"], 1)
         self.assertEqual(batch["data"]["synced_creators"], 1)
 
-        db_path = self.data_dir / "redclipper.db"
+        db_path = self.data_dir / "clipdock.db"
         self.assertTrue(db_path.is_file())
 
         qres = self.rc.query_sqlite_readonly(
@@ -573,6 +573,166 @@ class TestRedClipperCli(unittest.TestCase):
             win_bases = [name for name, _ in self.rc._chromium_browser_bases()]
             self.assertIn("Chrome", win_bases)
             self.assertIn("Microsoft Edge", win_bases)
+
+    def test_douyin_dual_platform_isolation_and_sqlite_migration(self):
+        import sqlite3
+        cfg = self.rc.load_config()
+        data_dir = self.root / "data_dy"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        cfg["data_dir"] = str(data_dir)
+        cfg["save_raw"] = False
+        db_path = data_dir / "clipdock.db"
+
+        # Seed a legacy SQLite DB without `platform` column to verify idempotent ALTER TABLE migration
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+                CREATE TABLE notes (
+                    id TEXT PRIMARY KEY, note_id TEXT, url TEXT, note_type TEXT, title TEXT, content TEXT,
+                    account_scope TEXT, author TEXT, author_uid TEXT, likes INTEGER, collects INTEGER,
+                    comments INTEGER, shares INTEGER, fans_count INTEGER, image_count INTEGER, duration_sec INTEGER,
+                    published_at TEXT, captured_at TEXT, updated_at TEXT, is_ad_sample INTEGER DEFAULT 0,
+                    brand_name TEXT, raw_json TEXT NOT NULL
+                );
+                CREATE TABLE creators (
+                    id TEXT PRIMARY KEY, platform_uid TEXT, profile_url TEXT, name TEXT, xhs_id TEXT,
+                    gender TEXT, ip_location TEXT, bio TEXT, account_scope TEXT, fans_count INTEGER,
+                    likes_saves_count INTEGER, following_count INTEGER, captured_at TEXT, updated_at TEXT,
+                    raw_json TEXT NOT NULL
+                );
+                """
+            )
+
+        dy_note = self.rc.save_note_to_dir(
+            cfg,
+            {
+                "platform": "douyin",
+                "note_id": "7456123456789012345",
+                "url": "https://www.douyin.com/video/7456123456789012345",
+                "type": "视频",
+                "title": "抖音测试作品",
+                "content": "完整抖音正文 #AI",
+                "liked_count": 321,
+                "collected_count": 55,
+                "comment_count": 12,
+                "share_count": 7,
+                "user.nickname": "同昵称作者",
+                "user.user_id": "MS4wLjABAAAAdy001",
+            },
+            scope_choice="默认分组",
+        )
+        self.assertEqual(dy_note["id"], "dy:7456123456789012345")
+
+        dy_creator = self.rc.save_creator_to_dir(
+            cfg,
+            {
+                "platform": "douyin",
+                "sec_uid": "MS4wLjABAAAAdy001",
+                "douyin_uid": "123456",
+                "url": "https://www.douyin.com/user/MS4wLjABAAAAdy001",
+                "nickname": "同昵称作者",
+                "red_id": "dy_acc_01",
+                "fans_count": 8800,
+                "interaction_count": 45000,
+                "note_count": 42,
+            },
+            scope_choice="默认分组",
+        )
+        self.assertEqual(dy_creator["id"], "dy_creator:MS4wLjABAAAAdy001")
+
+        # Same nickname on XHS must NOT collide with Douyin creator
+        xhs_creator = self.rc.save_creator_to_dir(
+            cfg,
+            {
+                "platform": "xiaohongshu",
+                "user_id": "5e539a000000000001008331",
+                "url": "https://www.xiaohongshu.com/user/profile/5e539a000000000001008331",
+                "nickname": "同昵称作者",
+                "red_id": "xhs_acc_01",
+            },
+            scope_choice="默认分组",
+        )
+        self.assertEqual(xhs_creator["id"], "creator:5e539a000000000001008331")
+        self.assertEqual(xhs_creator["action"], "added")
+
+        look_dy = self.rc.lookup_item(cfg, "note", "7456123456789012345", "https://www.douyin.com/video/7456123456789012345")
+        self.assertTrue(look_dy["exists"])
+        self.assertEqual(look_dy["id"], "dy:7456123456789012345")
+
+        look_dy_c = self.rc.lookup_item(cfg, "creator", "MS4wLjABAAAAdy001", "https://www.douyin.com/user/MS4wLjABAAAAdy001")
+        self.assertTrue(look_dy_c["exists"])
+        self.assertEqual(look_dy_c["id"], "dy_creator:MS4wLjABAAAAdy001")
+
+        # Confirm SQLite migration added `platform` column and indexed both platforms
+        q = self.rc.query_sqlite_readonly(cfg, "SELECT id, platform FROM notes WHERE platform = 'douyin'")
+        self.assertEqual(q["count"], 1)
+        self.assertEqual(q["rows"][0]["id"], "dy:7456123456789012345")
+
+        # Confirm Douyin KV parsing works
+        kv_notes = self.rc.parse_kv_blocks(
+            "作品ID：7456999999999999999\n作品链接：https://www.douyin.com/video/7456999999999999999\n作品标题：KV抖音\n作者昵称：李四\n点赞量：500\n",
+            "note",
+        )
+        self.assertEqual(len(kv_notes), 1)
+        self.assertEqual(kv_notes[0]["note_id"], "7456999999999999999")
+
+        kv_creators = self.rc.parse_kv_blocks(
+            "作者sec_uid：MS4wLjABAAAAkv01\n抖音号：kv_dy\n作者昵称：王五\n达人UID：9988\n获赞：12345\n",
+            "creator",
+        )
+        self.assertEqual(len(kv_creators), 1)
+        self.assertEqual(kv_creators[0]["sec_uid"], "MS4wLjABAAAAkv01")
+        self.assertEqual(kv_creators[0]["douyin_uid"], "9988")
+
+    def test_workbench_db_sync_and_scopes_detection(self) -> None:
+        import sqlite3
+        wb_dir = self.root / "wb_data"
+        wb_dir.mkdir(parents=True, exist_ok=True)
+        (wb_dir / "config.json").write_text(json.dumps({"scopes": ["主赛道", "副赛道"]}), encoding="utf-8")
+        wb_db = wb_dir / "workbench.db"
+        with sqlite3.connect(str(wb_db)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE wb_items (
+                    table_name TEXT NOT NULL, id TEXT NOT NULL, ref_code TEXT NOT NULL DEFAULT '',
+                    account_scope TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0,
+                    payload TEXT NOT NULL, PRIMARY KEY (table_name, id)
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO wb_items(table_name,id,ref_code,account_scope,created_at,updated_at,sort_order,payload) VALUES (?,?,?,?,?,?,?,?)",
+                ("creators", "dy_creator:MS4wLjABAAAAwb1", "CR-042", "主赛道", "", "", 5, json.dumps({"id": "dy_creator:MS4wLjABAAAAwb1", "ref_code": "CR-042", "starred": True})),
+            )
+        self.assertEqual(self.rc.detect_data_mode(wb_dir), "workbench")
+        self.assertEqual(self.rc.detect_available_scopes(wb_dir), ["主赛道", "副赛道"])
+
+        cfg = self.rc.load_config()
+        cfg["data_dir"] = str(wb_dir)
+        cfg["save_raw"] = False
+        self.rc.save_creator_to_dir(
+            cfg,
+            {"platform": "douyin", "sec_uid": "MS4wLjABAAAAwb1", "nickname": "WB作者", "fans_count": 1000},
+            scope_choice="副赛道",
+        )
+        with sqlite3.connect(str(wb_db)) as conn:
+            row = conn.execute(
+                "SELECT ref_code, account_scope, sort_order, payload FROM wb_items WHERE table_name='creators' AND id='dy_creator:MS4wLjABAAAAwb1'"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "CR-042")
+        self.assertEqual(row[1], "副赛道")
+        self.assertEqual(row[2], 5)
+        self.assertTrue(json.loads(row[3])["starred"])
+
+        self.rc.delete_item(cfg, "creator", "dy_creator:MS4wLjABAAAAwb1")
+        with sqlite3.connect(str(wb_db)) as conn:
+            gone = conn.execute(
+                "SELECT 1 FROM wb_items WHERE table_name='creators' AND id='dy_creator:MS4wLjABAAAAwb1'"
+            ).fetchone()
+        self.assertIsNone(gone)
 
 
 if __name__ == "__main__":

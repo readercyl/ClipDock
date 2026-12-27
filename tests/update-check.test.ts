@@ -8,14 +8,14 @@ import {
 function release(tag = "v0.2.0") {
   return {
     tag_name: tag,
-    html_url: `https://github.com/readercyl/RedClipper/releases/tag/${tag}`,
+    html_url: `https://github.com/readercyl/ClipDock/releases/tag/${tag}`,
     assets: [
       {
-        name: `RedClipper-${tag}.zip`,
+        name: `ClipDock-${tag}.zip`,
         browser_download_url: `https://downloads.example/${tag}.zip`
       },
       {
-        name: `RedClipper-${tag}.zip.sha256`,
+        name: `ClipDock-${tag}.zip.sha256`,
         browser_download_url: `https://downloads.example/${tag}.zip.sha256`
       }
     ]
@@ -34,7 +34,7 @@ describe("GitHub updater", () => {
       version: "0.2.0",
       downloadUrl: "https://downloads.example/v0.2.0.zip",
       sha256Url: "https://downloads.example/v0.2.0.zip.sha256",
-      releaseUrl: "https://github.com/readercyl/RedClipper/releases/tag/v0.2.0",
+      releaseUrl: "https://github.com/readercyl/ClipDock/releases/tag/v0.2.0",
       notes: undefined
     })
   })
@@ -53,20 +53,20 @@ describe("GitHub updater", () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("", { status: 403 }))
       .mockResolvedValueOnce(
-        responseWithUrl("https://github.com/readercyl/RedClipper/releases/tag/v0.2.0")
+        responseWithUrl("https://github.com/readercyl/ClipDock/releases/tag/v0.2.0")
       )
       .mockResolvedValueOnce(new Response("", { status: 200 }))
 
     const res = await checkGitHubUpdate("0.1.0", fetcher)
     expect(res?.version).toBe("0.2.0")
     expect(res?.downloadUrl).toBe(
-      "https://github.com/readercyl/RedClipper/releases/download/v0.2.0/RedClipper-v0.2.0.zip"
+      "https://github.com/readercyl/ClipDock/releases/download/v0.2.0/ClipDock-v0.2.0.zip"
     )
   })
 
   it("validates release redirect URL", () => {
     expect(() =>
-      parseGitHubReleasePageUrl("https://evil.example/readercyl/RedClipper/releases/tag/v0.2.0", "0.1.0")
+      parseGitHubReleasePageUrl("https://evil.example/readercyl/ClipDock/releases/tag/v0.2.0", "0.1.0")
     ).toThrow("GitHub")
   })
 })

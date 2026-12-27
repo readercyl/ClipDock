@@ -1,7 +1,7 @@
 import { compareVersions, normalizeVersion } from "./semver"
 import type { UpdateInfo } from "./types"
 
-export const GITHUB_REPOSITORY = "readercyl/RedClipper"
+export const GITHUB_REPOSITORY = "readercyl/ClipDock"
 const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest`
 const LATEST_RELEASE_PAGE_URL = `https://github.com/${GITHUB_REPOSITORY}/releases/latest`
 
@@ -30,7 +30,7 @@ export function parseGitHubRelease(
   }
   if (compareVersions(version, currentVersion) <= 0) return undefined
 
-  const expectedZip = `RedClipper-v${version}.zip`
+  const expectedZip = `ClipDock-v${version}.zip`
   const expectedSha = `${expectedZip}.sha256`
   const asset = (release.assets || []).find((item) => item.name === expectedZip)
   if (!asset) {
@@ -80,8 +80,8 @@ export function parseGitHubReleasePageUrl(
   const tag = `v${version}`
   return {
     version,
-    downloadUrl: `https://github.com/${repository}/releases/download/${tag}/RedClipper-${tag}.zip`,
-    sha256Url: `https://github.com/${repository}/releases/download/${tag}/RedClipper-${tag}.zip.sha256`,
+    downloadUrl: `https://github.com/${repository}/releases/download/${tag}/ClipDock-${tag}.zip`,
+    sha256Url: `https://github.com/${repository}/releases/download/${tag}/ClipDock-${tag}.zip.sha256`,
     releaseUrl: `https://github.com/${repository}/releases/tag/${tag}`
   }
 }

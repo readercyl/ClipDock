@@ -1,4 +1,4 @@
-import { BLOGGER_COLUMNS, NOTE_COLUMNS, formatRecordForCopy } from "../shared/fields"
+import { getBloggerColumns, getNoteColumns, formatRecordForCopy } from "../shared/fields"
 import {
   iconAlertCircle,
   iconBookmarkPlus,
@@ -9,6 +9,7 @@ import {
   iconSettings
 } from "../shared/icons"
 import type { BridgeResponse, ContentRequest, SaveClipResult } from "../shared/messages"
+import { normalizeTargetFromUrl, resolvePlatformLabel } from "../shared/platform"
 import { loadPreferences } from "../shared/prefs"
 import type {
   AccountScopeChoice,
@@ -16,16 +17,60 @@ import type {
   LookupItemResult,
   NativeBridgeStatus,
   PageContextSummary,
+  PlatformId,
   RecentClipItem,
   XhsBloggerRecord,
   XhsNoteRecord
 } from "../shared/types"
-import { normalizeXhsIdFromUrl } from "../shared/xhs-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 const HOST_ATTR = "data-redclipper-bar"
+const BAR_POS_STORAGE_PREFIX = "clipdock_bar_pos:"
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let lastUrl = location.href
+
+interface SavedBarPos {
+  left: number
+  top: number
+}
+
+function posStorageKey(platform: PlatformId): string {
+  return `${BAR_POS_STORAGE_PREFIX}${platform}`
+}
+
+async function loadSavedBarPos(platform: PlatformId): Promise<SavedBarPos | null> {
+  try {
+    const key = posStorageKey(platform)
+    const res = await chrome.storage.local.get(key)
+    const val = res?.[key] as Partial<SavedBarPos> | undefined
+    if (val && typeof val.left === "number" && typeof val.top === "number" && Number.isFinite(val.left) && Number.isFinite(val.top)) {
+      return { left: val.left, top: val.top }
+    }
+  } catch {
+    // ignore storage read failures
+  }
+  return null
+}
+
+async function persistBarPos(platform: PlatformId, pos: SavedBarPos): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [posStorageKey(platform)]: { left: Math.round(pos.left), top: Math.round(pos.top) } })
+  } catch {
+    // ignore storage write failures
+  }
+}
+
+function clampBarPos(el: HTMLElement, left: number, top: number): SavedBarPos {
+  const rect = el.getBoundingClientRect()
+  const w = rect.width || 240
+  const h = rect.height || 36
+  const maxLeft = Math.max(8, window.innerWidth - w - 8)
+  const maxTop = Math.max(8, window.innerHeight - h - 8)
+  return {
+    left: Math.min(Math.max(8, left), maxLeft),
+    top: Math.min(Math.max(8, top), maxTop)
+  }
+}
 
 interface PendingBridgeCall {
   resolve: (data: unknown) => void
@@ -61,7 +106,7 @@ function callMainBridge<T>(action: string, payload: Record<string, unknown> = {}
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     const timer = setTimeout(() => {
       pendingCalls.delete(requestId)
-      reject(new Error("读取小红书页面数据超时，请刷新后重试"))
+      reject(new Error("读取页面数据超时，请刷新后重试"))
     }, 15000)
     pendingCalls.set(requestId, {
       resolve: (data) => resolve(data as T),
@@ -110,12 +155,13 @@ async function executeSaveAction(params: {
   isAdSample?: boolean
   brandName?: string
 }): Promise<SaveClipResult> {
-  const info = normalizeXhsIdFromUrl(location.href)
+  const info = normalizeTargetFromUrl(location.href)
   const prefs = await loadPreferences()
   const scope = params.scope || prefs.defaultScope || "auto"
 
   if (info.kind === "note") {
     const record = await collectCurrentNote()
+    if (info.platform && !record.platform) record.platform = info.platform
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_NOTE",
       record,
@@ -131,6 +177,7 @@ async function executeSaveAction(params: {
 
   if (info.kind === "creator") {
     const record = await collectCurrentCreator()
+    if (info.platform && !record.platform) record.platform = info.platform
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_CREATOR",
       record,
@@ -142,63 +189,72 @@ async function executeSaveAction(params: {
     return res.data
   }
 
-  throw new Error("请先打开小红书笔记详情或博主主页")
+  throw new Error("请先打开小红书笔记／博主主页，或抖音作品／作者主页")
 }
 
 async function executeCopyAction(params: {
   format?: CopyFormat
   fieldKey?: string
 }): Promise<{ kind: "note" | "creator"; label: string }> {
-  const info = normalizeXhsIdFromUrl(location.href)
+  const info = normalizeTargetFromUrl(location.href)
+  const platform: PlatformId = info.platform || "xiaohongshu"
   const prefs = await loadPreferences()
+  const noteCols = getNoteColumns(platform)
+  const bloggerCols = getBloggerColumns(platform)
 
   if (info.kind === "note") {
     const record = await collectCurrentNote()
     if (params.fieldKey) {
-      const col = NOTE_COLUMNS.find((c) => c.key === params.fieldKey)
+      const col = noteCols.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
       const single = (record as unknown as Record<string, unknown>)[col.key]
       const text = Array.isArray(single) ? single.join(",") : String(single ?? "").trim()
-      if (!text) throw new Error(`当前笔记的「${col.name}」为空`)
+      if (!text) throw new Error(`当前内容的「${col.name}」为空`)
       await copyTextToClipboard(text)
       return { kind: "note", label: col.name }
     }
     const text = formatRecordForCopy({
       record,
-      columns: NOTE_COLUMNS,
+      columns: noteCols,
       selectedKeys: prefs.copy.noteFields,
       prefs: prefs.copy,
       formatOverride: params.format
     })
-    if (!text.trim()) throw new Error("没有可复制的笔记字段")
+    if (!text.trim()) throw new Error("没有可复制的作品字段")
     await copyTextToClipboard(text)
-    return { kind: "note", label: params.format ? params.format.toUpperCase() : "全部笔记字段" }
+    return {
+      kind: "note",
+      label: params.format ? params.format.toUpperCase() : platform === "douyin" ? "全部作品字段" : "全部笔记字段"
+    }
   }
 
   if (info.kind === "creator") {
     const record = await collectCurrentCreator()
     if (params.fieldKey) {
-      const col = BLOGGER_COLUMNS.find((c) => c.key === params.fieldKey)
+      const col = bloggerCols.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
       const single = (record as unknown as Record<string, unknown>)[col.key]
       const text = Array.isArray(single) ? single.join(",") : String(single ?? "").trim()
-      if (!text) throw new Error(`当前博主的「${col.name}」为空`)
+      if (!text) throw new Error(`当前作者的「${col.name}」为空`)
       await copyTextToClipboard(text)
       return { kind: "creator", label: col.name }
     }
     const text = formatRecordForCopy({
       record,
-      columns: BLOGGER_COLUMNS,
+      columns: bloggerCols,
       selectedKeys: prefs.copy.bloggerFields,
       prefs: prefs.copy,
       formatOverride: params.format
     })
-    if (!text.trim()) throw new Error("没有可复制的博主字段")
+    if (!text.trim()) throw new Error("没有可复制的作者字段")
     await copyTextToClipboard(text)
-    return { kind: "creator", label: params.format ? params.format.toUpperCase() : "全部博主字段" }
+    return {
+      kind: "creator",
+      label: params.format ? params.format.toUpperCase() : platform === "douyin" ? "全部作者字段" : "全部博主字段"
+    }
   }
 
-  throw new Error("请先打开小红书笔记详情或博主主页")
+  throw new Error("请先打开小红书笔记／博主主页，或抖音作品／作者主页")
 }
 
 const SHADOW_CSS = `
@@ -206,12 +262,20 @@ const SHADOW_CSS = `
   [hidden] { display: none !important; }
   .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 12px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
   .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(23,24,28,0.11), 0 1px 3px rgba(23,24,28,0.05); }
+  .rc-wrap.floating.has-pos { right: auto; bottom: auto; }
+  .rc-wrap.dragging, .rc-dock.dragging { user-select: none; cursor: grabbing !important; }
+  .rc-grip { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 22px; margin-left: -2px; color: #9CA3AF; cursor: grab; flex-shrink: 0; touch-action: none; border-radius: 4px; }
+  .rc-grip:hover { color: #4B5563; background: rgba(23,24,28,0.05); }
+  .rc-grip:active { cursor: grabbing; }
   .rc-wrap.collapsed { padding: 6px 10px; border-radius: 10px; cursor: pointer; }
   .rc-wrap.collapsed:hover { border-color: rgba(23,24,28,0.22); }
   .rc-wrap:not(.collapsed) .rc-title { display: none; }
   .rc-wrap.collapsed .rc-scope-wrap, .rc-wrap.collapsed .rc-actions, .rc-wrap.collapsed .rc-status { display: none !important; }
   .rc-dock { position: fixed; top: 12px; right: 20px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
-  .rc-dock-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); color: #17181C; border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); font-size: 11px; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
+  .rc-dock.has-pos { right: auto; bottom: auto; align-items: flex-start; }
+  .rc-dock.has-pos.align-right { align-items: flex-end; }
+  .rc-dock-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); color: #17181C; border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); font-size: 11px; cursor: grab; touch-action: none; transition: border-color 0.15s, box-shadow 0.15s; }
+  .rc-dock-pill:active { cursor: grabbing; }
   .rc-dock-pill:hover { border-color: rgba(23,24,28,0.22); box-shadow: 0 8px 24px rgba(23,24,28,0.14); }
   .rc-dock-brand { font-weight: 700; color: #17181C; }
   .rc-dock-sub { font-size: 11px; color: #666A73; }
@@ -249,6 +313,8 @@ const SHADOW_CSS = `
   .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 5px; }
   .rc-icon-btn { width: 24px; padding: 0; justify-content: center; color: #666A73; }
   .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 168px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); border-radius: 10px; box-shadow: 0 10px 26px rgba(23,24,28,0.14); padding: 4px; z-index: 2147483645; display: none; }
+  .rc-wrap.flip-up .rc-menu, .rc-wrap.flip-up .rc-status { top: auto; bottom: calc(100% + 6px); }
+  .rc-wrap.align-left .rc-menu, .rc-wrap.align-left .rc-status { right: auto; left: 0; }
   .rc-menu.open { display: block; }
   .rc-menu-group { font-size: 10px; color: #8A8F99; padding: 5px 8px 3px; }
   .rc-menu button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #17181C; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
@@ -284,6 +350,7 @@ function isEventInside(event: Event, targets: Array<EventTarget | null>): boolea
 class ActionBarManager {
   private currentKey = ""
   private currentMode: "before" | "append" | "floating" | "dock" | "" = ""
+  private lastPlatform: PlatformId = "xiaohongshu"
   private lastKind: "note" | "creator" | "unknown" = "unknown"
   private lastItemId = ""
   private hostEl: HTMLElement | null = null
@@ -298,6 +365,8 @@ class ActionBarManager {
   private dockOpen = false
   private busy = false
   private outsideAbort: AbortController | null = null
+  private dragAbort: AbortController | null = null
+  private justDragged = false
   private statusTimer: ReturnType<typeof setTimeout> | null = null
   private bridgeMetaLoadedAt = 0
   private lastRefreshAt = 0
@@ -317,7 +386,8 @@ class ActionBarManager {
   }
 
   public sync(): void {
-    const info = normalizeXhsIdFromUrl(location.href)
+    const info = normalizeTargetFromUrl(location.href)
+    if (info.platform) this.lastPlatform = info.platform
     if (info.kind === "unknown") {
       if (!document.body) return
       const dockKey = "dock:browse"
@@ -333,7 +403,7 @@ class ActionBarManager {
       return
     }
 
-    const targetKey = `${info.kind}:${info.id}`
+    const targetKey = `${info.platform || "xhs"}:${info.kind}:${info.id}`
     const anchor = this.findMountTarget(info.kind)
     if (!anchor) return
 
@@ -370,7 +440,7 @@ class ActionBarManager {
   }
 
   public onSavedExternal(kind: "note" | "creator", _id: string, accountScope: string): void {
-    if (!this.shadow || !this.currentKey.startsWith(`${kind}:`)) return
+    if (!this.shadow || !this.currentKey.includes(`:${kind}:`)) return
     if (!this.lastBridgeConnected) this.lastStandaloneTotal = Math.max(1, this.lastStandaloneTotal)
     this.applySurfaceLayout()
     this.applyLibraryState(true, accountScope)
@@ -389,12 +459,22 @@ class ActionBarManager {
           sub.textContent = ""
           sub.hidden = true
         }
-        if (hint) hint.textContent = "打开笔记或博主主页，即可一键复制或暂存。"
+        if (hint) {
+          hint.textContent =
+            this.lastPlatform === "douyin"
+              ? "打开作品或作者主页，即可一键复制或暂存。"
+              : "打开笔记或博主主页，即可一键复制或暂存。"
+        }
         if (recentBox) recentBox.hidden = true
         if (refreshBtn) refreshBtn.hidden = true
       } else {
         if (sub) sub.hidden = false
-        if (hint) hint.textContent = "点开任意笔记详情或博主主页，右上角会自动显示操作条。"
+        if (hint) {
+          hint.textContent =
+            this.lastPlatform === "douyin"
+              ? "点开任意作品详情或作者主页，右上角会自动显示操作条。"
+              : "点开任意笔记详情或博主主页，右上角会自动显示操作条。"
+        }
         if (recentBox) recentBox.hidden = false
         if (refreshBtn) refreshBtn.hidden = false
       }
@@ -421,7 +501,16 @@ class ActionBarManager {
     copyBtn?.classList.toggle("rc-btn-primary", !libActive)
     menuBtn?.classList.toggle("rc-btn-primary", !libActive)
     if (copyText) {
-      copyText.textContent = libActive ? "复制" : this.lastKind === "creator" ? "复制博主" : "复制笔记"
+      const isDy = this.lastPlatform === "douyin"
+      copyText.textContent = libActive
+        ? "复制"
+        : this.lastKind === "creator"
+          ? isDy
+            ? "复制作者"
+            : "复制博主"
+          : isDy
+            ? "复制作品"
+            : "复制笔记"
     }
   }
 
@@ -493,7 +582,7 @@ class ActionBarManager {
   }
 
   private async refreshSyncState(kind: "note" | "creator", itemId: string): Promise<void> {
-    const keySnapshot = `${kind}:${itemId}`
+    const keySnapshot = `${this.lastPlatform}:${kind}:${itemId}`
     this.refreshInFlight = true
     try {
       const needBridgeMeta = Date.now() - this.bridgeMetaLoadedAt > 60000
@@ -581,7 +670,7 @@ class ActionBarManager {
             ? items
                 .map((it) => {
                   const safeHref = this.sanitizeHttpUrl(it.url)
-                  const label = `${it.kind === "note" ? "[笔记]" : "[博主]"} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}`
+                  const label = `${it.kind === "note" ? (it.platform === "douyin" ? "[抖音]" : "[笔记]") : (it.platform === "douyin" ? "[作者]" : "[博主]")} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}`
                   return safeHref
                     ? `<a class="rc-dock-item" href="${this.escapeHtml(safeHref)}" target="_blank" rel="noreferrer noopener">${label}</a>`
                     : `<span class="rc-dock-item">${label}</span>`
@@ -672,6 +761,126 @@ class ActionBarManager {
     )
   }
 
+  private applyEdgeClasses(el: HTMLElement, isDock: boolean): void {
+    const rect = el.getBoundingClientRect()
+    const nearBottom = window.innerHeight - rect.bottom < 220
+    const nearLeft = rect.left < 180
+    const nearRight = window.innerWidth - rect.right < 180
+    if (isDock) {
+      el.classList.toggle("align-right", nearRight && !nearLeft)
+    } else {
+      el.classList.toggle("flip-up", nearBottom)
+      el.classList.toggle("align-left", nearLeft && !nearRight)
+    }
+  }
+
+  private applySavedPosition(el: HTMLElement, pos: SavedBarPos, isDock: boolean): SavedBarPos {
+    el.classList.add("has-pos")
+    el.style.right = "auto"
+    el.style.bottom = "auto"
+    const clamped = clampBarPos(el, pos.left, pos.top)
+    el.style.left = `${Math.round(clamped.left)}px`
+    el.style.top = `${Math.round(clamped.top)}px`
+    this.applyEdgeClasses(el, isDock)
+    return clamped
+  }
+
+  private attachDraggable(
+    container: HTMLElement,
+    handle: HTMLElement,
+    isDock: boolean
+  ): void {
+    this.dragAbort?.abort()
+    const controller = new AbortController()
+    this.dragAbort = controller
+    const { signal } = controller
+    const platform = this.lastPlatform
+
+    void loadSavedBarPos(platform).then((saved) => {
+      if (signal.aborted || !container.isConnected || !saved) return
+      this.applySavedPosition(container, saved, isDock)
+    })
+
+    let dragging = false
+    let moved = false
+    let pointerId: number | null = null
+    let startX = 0
+    let startY = 0
+    let origLeft = 0
+    let origTop = 0
+
+    handle.addEventListener(
+      "pointerdown",
+      (e: PointerEvent) => {
+        if (e.button !== 0) return
+        const t = e.target as HTMLElement | null
+        if (!isDock && t && t.closest("button:not(.rc-grip), a, input, select, .rc-menu")) return
+        dragging = true
+        moved = false
+        pointerId = e.pointerId
+        startX = e.clientX
+        startY = e.clientY
+        const rect = container.getBoundingClientRect()
+        origLeft = rect.left
+        origTop = rect.top
+        try {
+          handle.setPointerCapture(e.pointerId)
+        } catch {
+          // ignore
+        }
+      },
+      { signal }
+    )
+
+    handle.addEventListener(
+      "pointermove",
+      (e: PointerEvent) => {
+        if (!dragging || e.pointerId !== pointerId) return
+        const dx = e.clientX - startX
+        const dy = e.clientY - startY
+        if (!moved && Math.hypot(dx, dy) < 5) return
+        moved = true
+        container.classList.add("dragging")
+        this.applySavedPosition(container, { left: origLeft + dx, top: origTop + dy }, isDock)
+      },
+      { signal }
+    )
+
+    const finishDrag = (e: PointerEvent) => {
+      if (!dragging || e.pointerId !== pointerId) return
+      dragging = false
+      pointerId = null
+      container.classList.remove("dragging")
+      try {
+        handle.releasePointerCapture(e.pointerId)
+      } catch {
+        // ignore
+      }
+      if (moved) {
+        this.justDragged = true
+        setTimeout(() => {
+          this.justDragged = false
+        }, 120)
+        const rect = container.getBoundingClientRect()
+        const clamped = this.applySavedPosition(container, { left: rect.left, top: rect.top }, isDock)
+        void persistBarPos(platform, clamped)
+      }
+    }
+
+    handle.addEventListener("pointerup", finishDrag, { signal })
+    handle.addEventListener("pointercancel", finishDrag, { signal })
+
+    window.addEventListener(
+      "resize",
+      () => {
+        if (!container.isConnected || !container.classList.contains("has-pos")) return
+        const rect = container.getBoundingClientRect()
+        this.applySavedPosition(container, { left: rect.left, top: rect.top }, isDock)
+      },
+      { passive: true, signal }
+    )
+  }
+
   private mountDock(): void {
     const host = document.createElement("div")
     host.setAttribute(HOST_ATTR, "dock")
@@ -682,18 +891,18 @@ class ActionBarManager {
 
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
-      <div class="rc-dock">
-        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper">
+      <div class="rc-dock" id="rc-dock">
+        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 ClipDock（按住拖动位置）">
           <span class="rc-dot"></span>
-          <span class="rc-dock-brand">RedClipper</span>
+          <span class="rc-dock-brand">ClipDock</span>
           <span class="rc-dock-sub" id="rc-dock-sub" hidden></span>
         </button>
         <div class="rc-dock-card" id="rc-dock-card">
           <div class="rc-dock-head">
-            <span>RedClipper</span>
+            <span>ClipDock</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint" id="rc-dock-hint">打开笔记或博主主页，即可一键复制或暂存。</p>
+          <p class="rc-dock-hint" id="rc-dock-hint">打开作品或作者主页，即可一键复制或暂存。</p>
           <div class="rc-dock-recent" id="rc-dock-recent" hidden></div>
           <div class="rc-dock-foot">
             <button type="button" class="rc-btn" id="rc-dock-refresh" hidden>刷新同步</button>
@@ -703,10 +912,15 @@ class ActionBarManager {
       </div>
     `
     document.body.appendChild(host)
+    const dock = shadow.querySelector("#rc-dock") as HTMLElement | null
     const pill = shadow.querySelector("#rc-dock-pill") as HTMLElement | null
     const card = shadow.querySelector("#rc-dock-card") as HTMLElement | null
+    if (dock && pill) {
+      this.attachDraggable(dock, pill, true)
+    }
     pill?.addEventListener("click", (e) => {
       e.stopPropagation()
+      if (this.justDragged) return
       this.dockOpen = !this.dockOpen
       card?.classList.toggle("open", this.dockOpen)
       if (this.dockOpen) this.refreshCurrentState(true)
@@ -742,6 +956,8 @@ class ActionBarManager {
   private unmount(): void {
     this.outsideAbort?.abort()
     this.outsideAbort = null
+    this.dragAbort?.abort()
+    this.dragAbort = null
     if (this.statusTimer) {
       clearTimeout(this.statusTimer)
       this.statusTimer = null
@@ -766,29 +982,59 @@ class ActionBarManager {
     this.hostEl = host
     this.shadow = shadow
 
+    const isDy = this.lastPlatform === "douyin"
     const quickFields =
       kind === "note"
-        ? [
-            { key: "note_id", label: "复制笔记ID" },
-            { key: "title", label: "复制笔记标题" },
-            { key: "content", label: "复制笔记正文" },
-            { key: "user.user_id", label: "复制博主ID" },
-            { key: "user.nickname", label: "复制博主昵称" }
-          ]
-        : [
-            { key: "user_id", label: "复制博主ID" },
-            { key: "red_id", label: "复制小红书号" },
-            { key: "nickname", label: "复制博主昵称" },
-            { key: "desc", label: "复制博主简介" }
-          ]
+        ? isDy
+          ? [
+              { key: "note_id", label: "复制作品ID" },
+              { key: "title", label: "复制作品标题" },
+              { key: "content", label: "复制作品文案" },
+              { key: "user.user_id", label: "复制作者ID" },
+              { key: "user.nickname", label: "复制作者昵称" }
+            ]
+          : [
+              { key: "note_id", label: "复制笔记ID" },
+              { key: "title", label: "复制笔记标题" },
+              { key: "content", label: "复制笔记正文" },
+              { key: "user.user_id", label: "复制博主ID" },
+              { key: "user.nickname", label: "复制博主昵称" }
+            ]
+        : isDy
+          ? [
+              { key: "user_id", label: "复制作者sec_uid" },
+              { key: "red_id", label: "复制抖音号" },
+              { key: "nickname", label: "复制作者昵称" },
+              { key: "desc", label: "复制作者简介" }
+            ]
+          : [
+              { key: "user_id", label: "复制博主ID" },
+              { key: "red_id", label: "复制小红书号" },
+              { key: "nickname", label: "复制博主昵称" },
+              { key: "desc", label: "复制博主简介" }
+            ]
 
-    const copyTitle = kind === "note" ? "复制全部笔记字段" : "复制全部博主字段"
-    const badgeLabel = kind === "note" ? "RedClipper · 笔记" : "RedClipper · 博主"
+    const copyTitle =
+      kind === "note"
+        ? isDy
+          ? "复制全部作品字段"
+          : "复制全部笔记字段"
+        : isDy
+          ? "复制全部作者字段"
+          : "复制全部博主字段"
+    const badgeLabel = `ClipDock · ${resolvePlatformLabel(this.lastPlatform)} · ${kind === "note" ? (isDy ? "作品" : "笔记") : isDy ? "作者" : "博主"}`
 
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
-      <div class="rc-wrap ${anchor.mode === "floating" ? "floating" : ""}" title="${badgeLabel}">
-        <div class="rc-left">
+      <div class="rc-wrap ${anchor.mode === "floating" ? "floating" : ""}" id="rc-wrap" title="${badgeLabel}">
+        <div class="rc-left" id="rc-drag-handle" title="按住拖动位置">
+          <span class="rc-grip" aria-label="拖动位置">
+            <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor" aria-hidden="true">
+              <circle cx="2" cy="2" r="1.1"/><circle cx="6" cy="2" r="1.1"/>
+              <circle cx="2" cy="6" r="1.1"/><circle cx="6" cy="6" r="1.1"/>
+              <circle cx="2" cy="10" r="1.1"/><circle cx="6" cy="10" r="1.1"/>
+            </svg>
+          </span>
           <span class="rc-dot"></span>
           <span class="rc-title">${badgeLabel}</span>
           <span class="rc-lib" id="rc-lib-badge" hidden></span>
@@ -823,7 +1069,7 @@ class ActionBarManager {
               ${quickFields.map((f) => `<button type="button" data-field="${f.key}">${f.label}</button>`).join("")}
             </div>
           </div>
-          <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 RedClipper 设置" aria-label="设置">
+          <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 ClipDock 设置" aria-label="设置">
             ${iconSettings(12)}
           </button>
           <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起为迷你卡片" aria-label="收起">
@@ -835,6 +1081,11 @@ class ActionBarManager {
     `
 
     document.body.appendChild(host)
+
+    const wrapEl = shadow.querySelector("#rc-wrap") as HTMLElement | null
+    if (anchor.mode === "floating" && wrapEl) {
+      this.attachDraggable(wrapEl, wrapEl, false)
+    }
 
     this.renderScopeButtons()
     this.applySurfaceLayout()
@@ -919,6 +1170,7 @@ class ActionBarManager {
       wrap?.classList.add("collapsed")
     })
     wrap?.addEventListener("click", () => {
+      if (this.justDragged) return
       if (wrap.classList.contains("collapsed")) {
         wrap.classList.remove("collapsed")
       }

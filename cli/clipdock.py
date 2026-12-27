@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RedClipper local bridge, Chrome Native Messaging host, CLI, and GitHub updater.
+"""ClipDock local bridge, Chrome Native Messaging host, CLI, and GitHub updater.
 
 Pure Python 3 stdlib (zero third-party runtime dependencies).
 """
@@ -36,13 +36,14 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
-HOST_VERSION = "0.3.0"
-NATIVE_HOST_NAME = "com.redclipper.host"
+HOST_VERSION = "0.4.0"
+NATIVE_HOST_NAME = "com.clipdock.host"
+PREV_NATIVE_HOST_NAME = "com.redclipper.host"
 LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
-DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
+DEFAULT_GITHUB_REPO = "readercyl/ClipDock"
 
-CONFIG_DIR = Path(os.environ.get("REDCLIPPER_CONFIG_DIR", str(Path.home() / ".config" / "redclipper"))).expanduser()
+CONFIG_DIR = Path(os.environ.get("CLIPDOCK_CONFIG_DIR") or os.environ.get("REDCLIPPER_CONFIG_DIR") or str(Path.home() / ".config" / "clipdock")).expanduser()
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
 DEFAULT_PUBLIC_SCOPES = ("默认分组",)
@@ -190,7 +191,7 @@ def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None
     if cfg_file.is_file():
         try:
             wb = json.loads(cfg_file.read_text(encoding="utf-8"))
-            raw_scopes = wb.get("account_scopes") if isinstance(wb, dict) else None
+            raw_scopes = (wb.get("account_scopes") or wb.get("scopes")) if isinstance(wb, dict) else None
             if isinstance(raw_scopes, list):
                 for item in raw_scopes:
                     name = str(item or "").strip()
@@ -259,7 +260,7 @@ def _chromium_browser_bases() -> List[Tuple[str, Path]]:
 
 
 def detect_browser_extension_dirs() -> List[Dict[str, str]]:
-    if os.environ.get("REDCLIPPER_SKIP_BROWSER_SCAN") == "1":
+    if os.environ.get("CLIPDOCK_SKIP_BROWSER_SCAN") == "1" or os.environ.get("REDCLIPPER_SKIP_BROWSER_SCAN") == "1":
         return []
     seen_paths = set()
     results: List[Dict[str, str]] = []
@@ -303,7 +304,7 @@ def detect_browser_extension_dirs() -> List[Dict[str, str]]:
 
 def default_config() -> Dict[str, Any]:
     return {
-        "data_dir": str((Path.home() / "RedClipperData").resolve()),
+        "data_dir": str((Path.home() / "ClipDockData").resolve()),
         "raw_dir": "",
         "save_raw": True,
         "default_scope": "auto",
@@ -408,9 +409,93 @@ def detect_data_mode(data_dir: Path) -> str:
                 return "workbench"
         except Exception:
             pass
+    if (data_dir / "workbench.db").is_file():
+        return "workbench"
     if (data_dir.parent / "app" / "store.py").is_file():
         return "workbench"
     return "folder"
+
+
+def _sync_workbench_upsert(data_dir: Path, table_name: str, entry: Dict[str, Any]) -> None:
+    """Keep an optional co-located workbench.db (wb_items) in sync on every clip write."""
+    wb_db = data_dir / "workbench.db"
+    if not wb_db.is_file():
+        return
+    item_id = str(entry.get("id") or "").strip()
+    if not item_id:
+        return
+    try:
+        with sqlite3.connect(str(wb_db), timeout=10.0) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_items'"
+            ).fetchone()
+            if not has_tbl:
+                return
+            existing = conn.execute(
+                "SELECT sort_order, ref_code, payload FROM wb_items WHERE table_name=? AND id=?",
+                (table_name, item_id),
+            ).fetchone()
+            merged = dict(entry)
+            if existing:
+                sort_order = int(existing[0])
+                ref_code = str(existing[1] or merged.get("ref_code") or "").strip()
+                if ref_code and not merged.get("ref_code"):
+                    merged["ref_code"] = ref_code
+                try:
+                    old_payload = json.loads(existing[2])
+                    if isinstance(old_payload, dict):
+                        if old_payload.get("starred") and not merged.get("starred"):
+                            merged["starred"] = True
+                        for keep_k in ("direction", "learn", "works"):
+                            if old_payload.get(keep_k) and not merged.get(keep_k):
+                                merged[keep_k] = old_payload[keep_k]
+                except Exception:
+                    pass
+            else:
+                row_max = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM wb_items WHERE table_name=?",
+                    (table_name,),
+                ).fetchone()
+                sort_order = int(row_max[0]) + 1 if row_max else 0
+                ref_code = str(merged.get("ref_code") or "").strip()
+            conn.execute(
+                """INSERT OR REPLACE INTO wb_items
+                   (table_name, id, ref_code, account_scope, created_at, updated_at, sort_order, payload)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    table_name,
+                    item_id,
+                    ref_code,
+                    str(merged.get("account_scope") or "").strip(),
+                    str(merged.get("created_at") or merged.get("captured_at") or "").strip(),
+                    str(merged.get("updated_at") or now_utc_iso()).strip(),
+                    sort_order,
+                    json.dumps(merged, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _sync_workbench_delete(data_dir: Path, table_name: str, item_id: str) -> None:
+    wb_db = data_dir / "workbench.db"
+    if not wb_db.is_file() or not item_id:
+        return
+    try:
+        with sqlite3.connect(str(wb_db), timeout=10.0) as conn:
+            conn.execute("PRAGMA busy_timeout=5000")
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_items'"
+            ).fetchone()
+            if not has_tbl:
+                return
+            conn.execute("DELETE FROM wb_items WHERE table_name=? AND id=?", (table_name, item_id))
+            conn.commit()
+    except Exception:
+        pass
 
 
 @contextlib.contextmanager
@@ -451,7 +536,8 @@ def resolve_raw_dir(cfg: Dict[str, Any], data_dir: Path) -> Path:
     if custom:
         return Path(custom).expanduser().resolve()
     if detect_data_mode(data_dir) == "workbench":
-        return data_dir / ".ai" / "redclipper_raw"
+        legacy = data_dir / ".ai" / "redclipper_raw"
+        return legacy if legacy.exists() else data_dir / ".ai" / "clipdock_raw"
     return data_dir / "raw"
 
 
@@ -460,8 +546,10 @@ def resolve_db_path(cfg: Dict[str, Any], data_dir: Path) -> Path:
     if custom:
         return Path(custom).expanduser().resolve()
     if detect_data_mode(data_dir) == "workbench":
-        return data_dir / ".ai" / "redclipper.db"
-    return data_dir / "redclipper.db"
+        legacy = data_dir / ".ai" / "redclipper.db"
+        return legacy if legacy.exists() else data_dir / ".ai" / "clipdock.db"
+    legacy = data_dir / "redclipper.db"
+    return legacy if legacy.exists() else data_dir / "clipdock.db"
 
 
 def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
@@ -473,6 +561,7 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
         );
         CREATE TABLE IF NOT EXISTS notes (
             id TEXT PRIMARY KEY,
+            platform TEXT DEFAULT 'xiaohongshu',
             note_id TEXT,
             url TEXT,
             note_type TEXT,
@@ -495,11 +584,9 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
             brand_name TEXT,
             raw_json TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_notes_scope ON notes(account_scope);
-        CREATE INDEX IF NOT EXISTS idx_notes_captured ON notes(captured_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_notes_likes ON notes(likes DESC);
         CREATE TABLE IF NOT EXISTS creators (
             id TEXT PRIMARY KEY,
+            platform TEXT DEFAULT 'xiaohongshu',
             platform_uid TEXT,
             profile_url TEXT,
             name TEXT,
@@ -515,6 +602,20 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
             updated_at TEXT,
             raw_json TEXT NOT NULL
         );
+        """
+    )
+    # Idempotent migration for existing SQLite DBs created before multi-platform support
+    for tbl in ("notes", "creators"):
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "platform" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN platform TEXT DEFAULT 'xiaohongshu'")
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_notes_platform ON notes(platform);
+        CREATE INDEX IF NOT EXISTS idx_notes_scope ON notes(account_scope);
+        CREATE INDEX IF NOT EXISTS idx_notes_captured ON notes(captured_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notes_likes ON notes(likes DESC);
+        CREATE INDEX IF NOT EXISTS idx_creators_platform ON creators(platform);
         CREATE INDEX IF NOT EXISTS idx_creators_scope ON creators(account_scope);
         CREATE INDEX IF NOT EXISTS idx_creators_fans ON creators(fans_count DESC);
         """
@@ -563,6 +664,7 @@ def sync_sqlite_db(
             note_rows.append(
                 (
                     str(row.get("id") or ""),
+                    _infer_platform(row.get("platform"), row.get("id"), row.get("url")),
                     str(row.get("note_id") or ""),
                     str(row.get("url") or ""),
                     str(row.get("note_type") or ""),
@@ -589,10 +691,10 @@ def sync_sqlite_db(
         conn.executemany(
             """
             INSERT OR REPLACE INTO notes (
-                id, note_id, url, note_type, title, content, account_scope, author, author_uid,
+                id, platform, note_id, url, note_type, title, content, account_scope, author, author_uid,
                 likes, collects, comments, shares, fans_count, image_count, duration_sec,
                 published_at, captured_at, updated_at, is_ad_sample, brand_name, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             note_rows,
         )
@@ -605,6 +707,7 @@ def sync_sqlite_db(
             creator_rows.append(
                 (
                     str(row.get("id") or ""),
+                    _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url")),
                     str(row.get("platform_uid") or ""),
                     str(row.get("profile_url") or ""),
                     str(row.get("name") or ""),
@@ -624,10 +727,10 @@ def sync_sqlite_db(
         conn.executemany(
             """
             INSERT OR REPLACE INTO creators (
-                id, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
+                id, platform, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
                 account_scope, fans_count, likes_saves_count, following_count,
                 captured_at, updated_at, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             creator_rows,
         )
@@ -770,8 +873,56 @@ def _parse_ts_epoch(raw: Any) -> float:
         return 0.0
 
 
-def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
+def _infer_platform(platform: Any = "", item_id: Any = "", url: Any = "") -> str:
+    raw = str(platform or "").strip().lower()
+    if raw in ("douyin", "抖音", "dy"):
+        return "douyin"
+    if raw in ("xiaohongshu", "小红书", "xhs"):
+        return "xiaohongshu"
+    sid = str(item_id or "").strip()
+    if sid.startswith(("dy:", "dy_creator:")):
+        return "douyin"
+    if sid.startswith(("xhs:", "creator:")):
+        return "xiaohongshu"
+    u = str(url or "").strip().lower()
+    if "douyin.com" in u:
+        return "douyin"
+    return "xiaohongshu"
+
+
+def _note_probe_key(note_id: Any = "", url: Any = "", platform: Any = "") -> Tuple[str, str, str]:
     raw_id = str(note_id or "").strip()
+    clean_url = str(url or "").strip()
+    plat = _infer_platform(platform, raw_id, clean_url)
+
+    # Douyin numeric aweme_id
+    if re.fullmatch(r"dy:\d{10,25}", raw_id, re.IGNORECASE):
+        nid = raw_id.split(":", 1)[1]
+        if not clean_url:
+            clean_url = f"https://www.douyin.com/video/{nid}"
+        return nid, clean_url, f"dy:{nid}"
+    if plat == "douyin":
+        if re.fullmatch(r"\d{10,25}", raw_id):
+            nid = raw_id
+            if not clean_url:
+                clean_url = f"https://www.douyin.com/video/{nid}"
+            return nid, clean_url, f"dy:{nid}"
+        if clean_url:
+            m_modal = re.search(r"[?&]modal_id=(\d{10,25})", clean_url)
+            if m_modal:
+                nid = m_modal.group(1)
+                return nid, clean_url, f"dy:{nid}"
+            m_path = re.search(r"/(?:video|note)/(\d{10,25})", clean_url)
+            if m_path:
+                nid = m_path.group(1)
+                return nid, clean_url, f"dy:{nid}"
+        if raw_id.startswith("url:"):
+            return "", clean_url, raw_id
+        if clean_url:
+            return "", clean_url, "url:" + hashlib.sha256(clean_url.split("?")[0].encode("utf-8")).hexdigest()[:24]
+        return "", "", ""
+
+    # Xiaohongshu 24-hex note_id
     if re.fullmatch(r"xhs:[0-9a-fA-F]{24}", raw_id):
         nid = raw_id.split(":", 1)[1].lower()
     elif re.fullmatch(r"[0-9a-fA-F]{24}", raw_id):
@@ -779,7 +930,6 @@ def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
     else:
         nid = ""
 
-    clean_url = str(url or "").strip()
     if not clean_url and nid:
         clean_url = f"https://www.xiaohongshu.com/explore/{nid}"
 
@@ -794,6 +944,31 @@ def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
             return nid, clean_url, f"xhs:{nid}"
         return "", clean_url, "url:" + hashlib.sha256(clean_url.split("?")[0].encode("utf-8")).hexdigest()[:24]
     return "", "", ""
+
+
+def _creator_probe_key(user_id: Any = "", url: Any = "", platform: Any = "") -> Tuple[str, str, str]:
+    raw_id = str(user_id or "").strip()
+    clean_url = str(url or "").strip()
+    plat = _infer_platform(platform, raw_id, clean_url)
+    if raw_id.startswith("dy_creator:"):
+        uid = raw_id[len("dy_creator:"):].strip()
+        return "douyin", uid, f"dy_creator:{uid}" if uid else raw_id
+    if raw_id.startswith("creator:"):
+        uid = raw_id[len("creator:"):].strip()
+        return "xiaohongshu", uid, f"creator:{uid}" if uid else raw_id
+    if plat == "douyin":
+        uid = raw_id
+        if not uid and clean_url:
+            m = re.search(r"/user/([^/?#]+)", clean_url)
+            if m and m.group(1) != "self":
+                uid = m.group(1).strip()
+        return "douyin", uid, f"dy_creator:{uid}" if uid else ""
+    uid = raw_id
+    if not uid and clean_url:
+        m = re.search(r"/user/profile/([0-9a-zA-Z]+)", clean_url)
+        if m:
+            uid = m.group(1)
+    return "xiaohongshu", uid, f"creator:{uid}" if uid else ""
 
 
 def _record_ts_str(row: Dict[str, Any], is_creator: bool = False) -> str:
@@ -819,15 +994,19 @@ def _build_recent_list(
         if not isinstance(row, dict):
             continue
         ts_str = _record_ts_str(row, is_creator=False)
-        title = str(row.get("title") or row.get("content") or row.get("id") or "未命名笔记").strip()
+        plat = _infer_platform(row.get("platform"), row.get("id"), row.get("url"))
+        default_title = "未命名作品" if plat == "douyin" else "未命名笔记"
+        default_sub = "抖音作品" if plat == "douyin" else "小红书笔记"
+        title = str(row.get("title") or row.get("content") or row.get("id") or default_title).strip()
         combined.append(
             (
                 _parse_ts_epoch(ts_str),
                 {
+                    "platform": plat,
                     "kind": "note",
                     "id": str(row.get("id") or row.get("note_id") or ""),
                     "title": title[:80],
-                    "subtitle": str(row.get("author") or "小红书笔记"),
+                    "subtitle": str(row.get("author") or default_sub),
                     "url": str(row.get("url") or ""),
                     "accountScope": str(row.get("account_scope") or ""),
                     "savedAt": ts_str,
@@ -838,13 +1017,16 @@ def _build_recent_list(
         if not isinstance(row, dict):
             continue
         ts_str = _record_ts_str(row, is_creator=True)
+        plat = _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url"))
         fans = row.get("fans_count")
-        subtitle = f"粉丝 {fans}" if fans is not None else "小红书博主"
-        title = str(row.get("name") or row.get("xhs_id") or row.get("id") or "未命名博主").strip()
+        default_sub = "抖音作者" if plat == "douyin" else "小红书博主"
+        subtitle = f"粉丝 {fans}" if fans is not None else default_sub
+        title = str(row.get("name") or row.get("xhs_id") or row.get("id") or ("未命名作者" if plat == "douyin" else "未命名博主")).strip()
         combined.append(
             (
                 _parse_ts_epoch(ts_str),
                 {
+                    "platform": plat,
                     "kind": "creator",
                     "id": str(row.get("id") or row.get("platform_uid") or ""),
                     "title": title[:80],
@@ -897,20 +1079,26 @@ def _get_lookup_index(path: Path, kind: str, rows: List[Dict[str, Any]]) -> Dict
             continue
         if kind == "note":
             rid = str(row.get("id") or "").strip()
+            plat = _infer_platform(row.get("platform"), rid, row.get("url"))
             nid = str(row.get("note_id") or "").strip().lower()
             ubase = str(row.get("url") or "").split("?")[0].strip()
             if rid and f"id:{rid}" not in index:
                 index[f"id:{rid}"] = idx
+            if nid and f"nid:{plat}:{nid}" not in index:
+                index[f"nid:{plat}:{nid}"] = idx
             if nid and f"nid:{nid}" not in index:
                 index[f"nid:{nid}"] = idx
             if ubase and f"url:{ubase}" not in index:
                 index[f"url:{ubase}"] = idx
         else:
             rid = str(row.get("id") or "").strip()
+            plat = _infer_platform(row.get("platform"), rid, row.get("profile_url"))
             uid = str(row.get("platform_uid") or "").strip()
             ubase = str(row.get("profile_url") or "").split("?")[0].strip()
             if rid and f"id:{rid}" not in index:
                 index[f"id:{rid}"] = idx
+            if uid and f"uid:{plat}:{uid}" not in index:
+                index[f"uid:{plat}:{uid}"] = idx
             if uid and f"uid:{uid}" not in index:
                 index[f"uid:{uid}"] = idx
             if ubase and f"url:{ubase}" not in index:
@@ -930,32 +1118,28 @@ def _match_item_index_fast(
     index = _get_lookup_index(path, kind, rows)
     if kind == "note":
         nid, _, probe_key = _note_probe_key(clean_id, clean_url)
+        plat = _infer_platform("", probe_key or clean_id, clean_url)
         url_base = clean_url.split("?")[0].strip()
         for k in (
             f"id:{probe_key}" if probe_key else "",
-            f"nid:{nid}" if nid else "",
+            f"nid:{plat}:{nid}" if nid else "",
             f"url:{url_base}" if url_base else "",
         ):
             if k and k in index:
                 return index[k], probe_key or clean_id
         return None, probe_key or clean_id
 
-    uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
-    if not uid and clean_url:
-        m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
-        if m:
-            uid = m.group(1)
+    plat, uid, probe_cid = _creator_probe_key(clean_id, clean_url)
     url_base = clean_url.split("?")[0].strip()
-    probe_cid = f"creator:{uid}" if uid else clean_id
     for k in (
         f"id:{clean_id}" if clean_id else "",
-        f"id:creator:{uid}" if uid else "",
-        f"uid:{uid}" if uid else "",
+        f"id:{probe_cid}" if probe_cid else "",
+        f"uid:{plat}:{uid}" if uid else "",
         f"url:{url_base}" if url_base else "",
     ):
         if k and k in index:
-            return index[k], probe_cid
-    return None, probe_cid
+            return index[k], probe_cid or clean_id
+    return None, probe_cid or clean_id
 
 
 def _match_item_index(rows: List[Dict[str, Any]], kind: str, item_id: str = "", url: str = "") -> Tuple[Optional[int], str]:
@@ -963,35 +1147,34 @@ def _match_item_index(rows: List[Dict[str, Any]], kind: str, item_id: str = "", 
     clean_url = str(url or "").strip()
     if kind == "note":
         nid, _, probe_key = _note_probe_key(clean_id, clean_url)
+        plat = _infer_platform("", probe_key or clean_id, clean_url)
         url_base = clean_url.split("?")[0]
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 continue
+            rplat = _infer_platform(row.get("platform"), row.get("id"), row.get("url"))
             if (
                 (probe_key and row.get("id") == probe_key)
-                or (nid and str(row.get("note_id") or "").lower() == nid)
+                or (nid and rplat == plat and str(row.get("note_id") or "").lower() == nid)
                 or (url_base and str(row.get("url") or "").split("?")[0] == url_base)
             ):
                 return idx, probe_key or clean_id
         return None, probe_key or clean_id
 
-    uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
-    if not uid and clean_url:
-        m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
-        if m:
-            uid = m.group(1)
+    plat, uid, probe_cid = _creator_probe_key(clean_id, clean_url)
     url_base = clean_url.split("?")[0]
-    probe_cid = f"creator:{uid}" if uid else clean_id
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
+        rplat = _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url"))
         if (
             (clean_id and row.get("id") == clean_id)
-            or (uid and (row.get("platform_uid") == uid or row.get("id") == f"creator:{uid}"))
+            or (probe_cid and row.get("id") == probe_cid)
+            or (uid and rplat == plat and row.get("platform_uid") == uid)
             or (url_base and str(row.get("profile_url") or "").split("?")[0] == url_base)
         ):
-            return idx, probe_cid
-    return None, probe_cid
+            return idx, probe_cid or clean_id
+    return None, probe_cid or clean_id
 
 
 def lookup_item(cfg: Dict[str, Any], kind: str, item_id: str = "", url: str = "") -> Dict[str, Any]:
@@ -1044,7 +1227,9 @@ def delete_item(cfg: Dict[str, Any], kind: str, item_id: str, url: str = "") -> 
         removed = rows_list.pop(idx)
         atomic_json(data_dir / fname, rows_list)
         sync_sqlite_db(cfg, data_dir)
-        return {"deleted": True, "kind": norm_kind, "id": str(removed.get("id") or probe_key)}
+        removed_id = str(removed.get("id") or probe_key)
+        _sync_workbench_delete(data_dir, "creators" if norm_kind == "creator" else "materials", removed_id)
+        return {"deleted": True, "kind": norm_kind, "id": removed_id}
 
 
 def normalize_note_record(
@@ -1054,9 +1239,11 @@ def normalize_note_record(
     is_ad_sample: Optional[bool] = None,
     brand_name: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    nid, url, key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
+    plat = _infer_platform(record.get("platform"), record.get("note_id"), record.get("url"))
+    nid, url, key = _note_probe_key(record.get("note_id") or "", record.get("url") or "", platform=plat)
     if not url:
-        raise ValueError("缺少有效的笔记链接或笔记ID")
+        raise ValueError("缺少有效的作品链接或ID")
+    plat = _infer_platform(plat, key, url)
 
     old = dict(existing or {})
     merged = dict(old)
@@ -1095,8 +1282,9 @@ def normalize_note_record(
     cap_iso = now_cn_iso(cap_ts) if cap_ts else ts
 
     merged["id"] = key
+    merged["platform"] = plat
     if nid:
-        merged["note_id"] = nid.lower()
+        merged["note_id"] = nid.lower() if plat == "xiaohongshu" else nid
     merged["url"] = url
     if record.get("type"):
         merged["note_type"] = str(record["type"])
@@ -1187,25 +1375,39 @@ def normalize_creator_record(
     account_scope: str,
     existing: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()[:60]
+    plat_hint = _infer_platform(record.get("platform"), record.get("sec_uid") or record.get("user_id") or record.get("platform_uid"), record.get("url") or record.get("profile_url"))
+    uid_raw = str(
+        (record.get("sec_uid") if plat_hint == "douyin" else "")
+        or record.get("user_id")
+        or record.get("platform_uid")
+        or ""
+    ).strip()[:120]
     red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()[:60]
     name = " ".join(str(record.get("nickname") or record.get("name") or "").split()).strip()[:80]
-    if not name and (red_id or uid):
-        name = red_id or uid
+    if not name and (red_id or uid_raw):
+        name = red_id or uid_raw
     if not name:
-        raise ValueError("缺少博主昵称或 ID")
+        raise ValueError("缺少作者昵称或 ID")
 
+    plat, uid, probe_cid = _creator_probe_key(uid_raw, record.get("url") or record.get("profile_url") or "", platform=plat_hint)
     old = dict(existing or {})
     cid = str(old.get("id") or "").strip()
     if not cid:
-        cid = f"creator:{uid}" if uid else f"creator:{uuid.uuid4().hex[:12]}"
+        prefix = "dy_creator" if plat == "douyin" else "creator"
+        cid = probe_cid or (f"{prefix}:{uid}" if uid else f"{prefix}:{uuid.uuid4().hex[:12]}")
 
     profile_url = str(record.get("url") or record.get("profile_url") or "").strip()
     if not profile_url and uid:
-        profile_url = f"https://www.xiaohongshu.com/user/profile/{uid}"
-    pgy_url = str(record.get("pgy_url") or "").strip()
-    if not pgy_url and uid:
-        pgy_url = f"https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/{uid}"
+        profile_url = (
+            f"https://www.douyin.com/user/{uid}"
+            if plat == "douyin"
+            else f"https://www.xiaohongshu.com/user/profile/{uid}"
+        )
+    pgy_url = ""
+    if plat != "douyin":
+        pgy_url = str(record.get("pgy_url") or "").strip()
+        if not pgy_url and uid:
+            pgy_url = f"https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/{uid}"
     avatar = str(record.get("avatar") or record.get("cover_url") or "").strip()
 
     cap_ts = parse_int_metric(record.get("collected_at"))
@@ -1215,6 +1417,7 @@ def normalize_creator_record(
     doc.update(
         {
             "id": cid,
+            "platform": plat,
             "name": name,
             "account_scope": account_scope,
             "group": str(
@@ -1237,8 +1440,14 @@ def normalize_creator_record(
         doc["cover_url"] = avatar
     if pgy_url.startswith(("http://", "https://")):
         doc["pgy_url"] = pgy_url
+    elif plat == "douyin":
+        doc.pop("pgy_url", None)
     if uid:
         doc["platform_uid"] = uid
+    if plat == "douyin" and uid:
+        doc["sec_uid"] = uid
+    if record.get("douyin_uid"):
+        doc["douyin_uid"] = str(record.get("douyin_uid")).strip()[:60]
     if red_id:
         doc["xhs_id"] = red_id
 
@@ -1298,7 +1507,7 @@ def save_note_to_dir(
         creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
         # Pre-compute key to find existing
-        _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
+        _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "", platform=record.get("platform") or "")
 
         existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
         existing = cases[existing_idx] if existing_idx is not None else None
@@ -1332,6 +1541,7 @@ def save_note_to_dir(
             action = "added"
         atomic_json(data_dir / "cases.json", cases)
         sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
+        _sync_workbench_upsert(data_dir, "materials", entry)
 
         raw_path = ""
         if cfg.get("save_raw", True):
@@ -1368,18 +1578,24 @@ def save_creator_to_dir(
         cases = list(raw_cases) if isinstance(raw_cases, list) else []
         creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
-        uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()
+        plat, uid, probe_cid = _creator_probe_key(
+            record.get("sec_uid") or record.get("user_id") or record.get("platform_uid") or "",
+            record.get("url") or record.get("profile_url") or "",
+            platform=record.get("platform") or "",
+        )
         red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()
         profile_url = str(record.get("url") or record.get("profile_url") or "").strip()
         norm_name = clean_key(record.get("nickname") or record.get("name") or "")
 
         existing_idx = None
         for idx, cur in enumerate(creators):
+            cplat = _infer_platform(cur.get("platform"), cur.get("id"), cur.get("profile_url"))
             if (
-                (uid and (cur.get("platform_uid") == uid or cur.get("id") == f"creator:{uid}"))
-                or (red_id and cur.get("xhs_id") == red_id)
+                (probe_cid and cur.get("id") == probe_cid)
+                or (uid and cplat == plat and cur.get("platform_uid") == uid)
+                or (red_id and cplat == plat and cur.get("xhs_id") == red_id)
                 or (profile_url and cur.get("profile_url", "").split("?")[0] == profile_url.split("?")[0])
-                or (norm_name and clean_key(cur.get("name", "")) == norm_name)
+                or (norm_name and cplat == plat and clean_key(cur.get("name", "")) == norm_name)
             ):
                 existing_idx = idx
                 break
@@ -1402,6 +1618,7 @@ def save_creator_to_dir(
             action = "added"
         atomic_json(data_dir / "creators.json", creators)
         sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
+        _sync_workbench_upsert(data_dir, "creators", entry)
 
         raw_path = ""
         if cfg.get("save_raw", True):
@@ -1422,47 +1639,52 @@ def save_creator_to_dir(
 
 
 def parse_kv_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
-    """Parse structured `字段名：值` text (copied from 社媒助手 or RedClipper) into record dicts."""
+    """Parse structured `字段名：值` text (copied from 社媒助手 or ClipDock) into record dicts."""
     if kind == "note":
         key_map = {
-            "笔记ID": "note_id", "笔记id": "note_id",
-            "笔记链接": "url", "笔记类型": "type", "笔记标题": "title",
-            "笔记内容": "content", "笔记话题": "tag_list",
+            "笔记ID": "note_id", "笔记id": "note_id", "作品ID": "note_id", "作品id": "note_id", "视频ID": "note_id", "视频id": "note_id",
+            "笔记链接": "url", "作品链接": "url", "视频链接": "url",
+            "笔记类型": "type", "作品类型": "type", "视频类型": "type",
+            "笔记标题": "title", "作品标题": "title",
+            "笔记内容": "content", "作品内容": "content", "视频描述": "content",
+            "笔记话题": "tag_list", "作品话题": "tag_list", "视频话题": "tag_list",
             "点赞量": "liked_count", "点赞数": "liked_count",
             "收藏量": "collected_count", "收藏数": "collected_count",
             "评论量": "comment_count", "评论数": "comment_count",
             "分享量": "share_count", "分享数": "share_count",
             "发布日期": "create_date", "发布时间": "published_at",
             "更新时间": "note_updated_at", "IP地址": "ip_location", "IP属地": "ip_location",
-            "博主ID": "user.user_id", "博主id": "user.user_id",
-            "博主链接": "user.url", "博主昵称": "user.nickname", "博主名称": "user.nickname",
-            "小红书号": "user.red_id", "粉丝数": "user.fans_count",
-            "获赞与收藏": "user.interaction_count", "博主简介": "user.desc",
-            "图片数量": "image_count", "笔记封面链接": "note_cover",
-            "笔记图片链接": "image_urls", "笔记视频时长": "duration",
-            "笔记视频链接": "video_play_url", "来源关键词": "search_keywords",
+            "博主ID": "user.user_id", "博主id": "user.user_id", "作者ID": "user.user_id", "达人UID": "user.user_id",
+            "博主链接": "user.url", "作者链接": "user.url", "达人链接": "user.url",
+            "博主昵称": "user.nickname", "博主名称": "user.nickname", "作者昵称": "user.nickname", "达人昵称": "user.nickname",
+            "小红书号": "user.red_id", "抖音号": "user.red_id", "粉丝数": "user.fans_count",
+            "获赞与收藏": "user.interaction_count", "获赞": "user.interaction_count", "博主简介": "user.desc", "作者简介": "user.desc",
+            "图片数量": "image_count", "笔记封面链接": "note_cover", "作品封面链接": "note_cover", "视频封面链接": "note_cover",
+            "笔记图片链接": "image_urls", "作品图片链接": "image_urls", "视频图片链接": "image_urls",
+            "笔记视频时长": "duration", "视频时长": "duration",
+            "笔记视频链接": "video_play_url", "视频文件链接": "video_play_url", "来源关键词": "search_keywords",
             "采集时间": "collected_at", "视频文稿": "video_transcript",
         }
-        start_keys = {"笔记ID", "笔记id", "笔记链接"}
+        start_keys = {"笔记ID", "笔记id", "笔记链接", "作品ID", "作品id", "作品链接", "视频ID", "视频id", "视频链接"}
     else:
         key_map = {
-            "博主ID": "user_id", "博主id": "user_id",
-            "博主链接": "url", "主页链接": "url",
+            "博主ID": "user_id", "博主id": "user_id", "作者sec_uid": "sec_uid", "达人加密UID": "sec_uid", "达人UID": "douyin_uid",
+            "博主链接": "url", "作者链接": "url", "达人链接": "url", "主页链接": "url",
             "博主蒲公英链接": "pgy_url", "蒲公英链接": "pgy_url",
-            "博主昵称": "nickname", "博主名称": "nickname", "昵称": "nickname",
-            "博主头像链接": "avatar", "头像链接": "avatar",
-            "小红书号": "red_id", "红薯号": "red_id",
+            "博主昵称": "nickname", "博主名称": "nickname", "作者昵称": "nickname", "达人昵称": "nickname", "昵称": "nickname",
+            "博主头像链接": "avatar", "作者头像链接": "avatar", "达人头像链接": "avatar", "头像链接": "avatar",
+            "小红书号": "red_id", "红薯号": "red_id", "抖音号": "red_id",
             "粉丝数": "fans_count", "粉丝": "fans_count",
-            "博主性别": "gender", "性别": "gender",
-            "博主简介": "desc", "简介": "desc",
-            "获赞与收藏": "interaction_count", "关注": "follows_count", "关注数": "follows_count",
+            "博主性别": "gender", "达人性别": "gender", "性别": "gender",
+            "博主简介": "desc", "作者简介": "desc", "达人简介": "desc", "简介": "desc",
+            "获赞与收藏": "interaction_count", "获赞": "interaction_count", "关注": "follows_count", "关注数": "follows_count",
             "IP地址": "ip_location", "IP属地": "ip_location",
             "职业标签": "profession_tag", "地区标签": "location_tag",
             "生日标签": "birthday_tag", "学校标签": "college_tag",
-            "笔记数": "note_count", "作品数": "note_count",
+            "笔记数": "note_count", "作品数": "note_count", "作品总数": "note_count",
             "来源关键词": "search_keywords", "采集时间": "collected_at",
         }
-        start_keys = {"博主ID", "博主id", "博主链接", "博主昵称", "博主名称"}
+        start_keys = {"博主ID", "博主id", "博主链接", "博主昵称", "博主名称", "作者sec_uid", "达人加密UID", "作者链接", "达人链接"}
 
     pat = re.compile(r"^\s*(" + "|".join(re.escape(k) for k in sorted(key_map.keys(), key=len, reverse=True)) + r")\s*[:：]\s*(.*)$")
     blocks: List[Dict[str, Any]] = []
@@ -1509,7 +1731,7 @@ def check_github_release(github_repo: str, current_version: str) -> Optional[Dic
     api_url = f"https://api.github.com/repos/{github_repo}/releases/latest"
     req = urllib.request.Request(
         api_url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "RedClipper-CLI"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "ClipDock-CLI"},
     )
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
@@ -1526,7 +1748,7 @@ def check_github_release(github_repo: str, current_version: str) -> Optional[Dic
     if parse_semver(ver) <= parse_semver(current_version):
         return None
 
-    expected_zip = f"RedClipper-v{ver}.zip"
+    expected_zip = f"ClipDock-v{ver}.zip"
     expected_sha = f"{expected_zip}.sha256"
     assets = rel.get("assets") or []
     zip_asset = next((a for a in assets if a.get("name") == expected_zip), None)
@@ -1562,12 +1784,12 @@ def apply_zip_update(
     except PermissionError as exc:
         raise RuntimeError(
             "macOS 禁止插件后台子进程访问 Chrome 内部受保护目录（拖入 ZIP 产生的 UnpackedExtensions）。"
-            "请让 Agent 执行 `redclipper update` 代为更新，或在 chrome://extensions 点击「加载已解压的扩展程序」直接加载本机常规目录。"
+            "请让 Agent 执行 `clipdock update` 代为更新，或在 chrome://extensions 点击「加载已解压的扩展程序」直接加载本机常规目录。"
         ) from exc
     if not valid_dir:
         raise ValueError(f"无效的扩展安装目录: {install_dir}")
 
-    with tempfile.TemporaryDirectory(prefix="redclipper-upd-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="clipdock-upd-") as tmp:
         tmp_path = Path(tmp)
         zip_path = tmp_path / "update.zip"
 
@@ -1575,7 +1797,7 @@ def apply_zip_update(
             _validate_release_url(zip_source)
             if not sha256_source:
                 raise RuntimeError("远程更新必须提供 SHA-256 校验文件")
-            req = urllib.request.Request(zip_source, headers={"User-Agent": "RedClipper-Updater"})
+            req = urllib.request.Request(zip_source, headers={"User-Agent": "ClipDock-Updater"})
             with urllib.request.urlopen(req, timeout=30) as resp:
                 zip_path.write_bytes(resp.read())
         else:
@@ -1587,7 +1809,7 @@ def apply_zip_update(
         if sha256_source:
             if sha256_source.startswith(("http://", "https://")):
                 _validate_release_url(sha256_source)
-                req = urllib.request.Request(sha256_source, headers={"User-Agent": "RedClipper-Updater"})
+                req = urllib.request.Request(sha256_source, headers={"User-Agent": "ClipDock-Updater"})
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     sha_text = resp.read().decode("utf-8").strip()
             else:
@@ -1626,7 +1848,7 @@ def apply_zip_update(
         except PermissionError as exc:
             raise RuntimeError(
                 "macOS 禁止插件后台子进程覆写 Chrome 内部受保护目录（UnpackedExtensions）。"
-                "请让 Agent 执行 `redclipper update` 代为更新，或改用「加载已解压的扩展程序」直接加载本机常规目录。"
+                "请让 Agent 执行 `clipdock update` 代为更新，或改用「加载已解压的扩展程序」直接加载本机常规目录。"
             ) from exc
         try:
             for item in list(install_dir.iterdir()):
@@ -1641,7 +1863,7 @@ def apply_zip_update(
                 else:
                     shutil.copy2(item, dst)
             # Ensure host scripts stay executable
-            for exe in (install_dir / "host" / "redclipper.py", install_dir / "host" / "install.sh"):
+            for exe in (install_dir / "host" / "clipdock.py", install_dir / "host" / "install.sh"):
                 if exe.is_file():
                     exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         except Exception:
@@ -1667,8 +1889,8 @@ def _install_agent_skill_files(skill_source: Path) -> List[str]:
     installed: List[str] = []
     content = skill_source.read_text(encoding="utf-8")
     candidates = [
-        Path.home() / ".agents" / "skills" / "redclipper",
-        Path.home() / ".claude" / "skills" / "redclipper",
+        Path.home() / ".agents" / "skills" / "clipdock",
+        Path.home() / ".claude" / "skills" / "clipdock",
     ]
     for idx, skill_dir in enumerate(candidates):
         if idx > 0 and not skill_dir.parent.exists():
@@ -1693,7 +1915,7 @@ def install_native_host(
     if not ext_path.is_dir() or not (ext_path / "manifest.json").is_file():
         raise ValueError(f"未找到有效扩展目录（缺少 manifest.json）: {ext_path}")
 
-    script_in_ext = ext_path / "host" / "redclipper.py"
+    script_in_ext = ext_path / "host" / "clipdock.py"
     target_script = script_in_ext if script_in_ext.is_file() else Path(__file__).resolve()
     py_exe = sys.executable or "/usr/bin/python3"
 
@@ -1710,7 +1932,7 @@ def install_native_host(
             f'"{py_exe}" "{target_script}" native-host\r\n',
             encoding="utf-8",
         )
-        cli_bin = cli_dir / "redclipper.cmd"
+        cli_bin = cli_dir / "clipdock.cmd"
         cli_bin.write_text(
             "@echo off\r\n"
             "set PYTHONPATH=\r\n"
@@ -1719,7 +1941,7 @@ def install_native_host(
         )
         host_manifest = {
             "name": NATIVE_HOST_NAME,
-            "description": "RedClipper Local Benchmark Bridge & Updater",
+            "description": "ClipDock Local Benchmark Bridge & Updater",
             "path": str(wrapper_path),
             "type": "stdio",
             "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
@@ -1749,7 +1971,7 @@ def install_native_host(
         )
         wrapper_path.chmod(0o755)
 
-        cli_bin = cli_dir / "redclipper"
+        cli_bin = cli_dir / "clipdock"
         cli_bin.write_text(
             "#!/bin/sh\n"
             f'exec env -u PYTHONPATH "{py_exe}" "{target_script}" "$@"\n',
@@ -1759,7 +1981,7 @@ def install_native_host(
 
         host_manifest = {
             "name": NATIVE_HOST_NAME,
-            "description": "RedClipper Local Benchmark Bridge & Updater",
+            "description": "ClipDock Local Benchmark Bridge & Updater",
             "path": str(wrapper_path),
             "type": "stdio",
             "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
@@ -2016,7 +2238,7 @@ def print_result(data: Any, as_json: bool) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="redclipper", description="RedClipper CLI 与本机对标库管理")
+    parser = argparse.ArgumentParser(prog="clipdock", description="ClipDock CLI 与本机对标库管理")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("native-host", help="运行 Chrome Native Messaging 宿主")
@@ -2094,7 +2316,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_upd.add_argument("--version", default="")
     p_upd.add_argument("--json", action="store_true")
 
-    p_inst = sub.add_parser("install-host", help="注册 Chrome Native Messaging 与 redclipper CLI")
+    p_inst = sub.add_parser("install-host", help="注册 Chrome Native Messaging 与 clipdock CLI")
     p_inst.add_argument("--extension-dir")
     p_inst.add_argument("--data-dir")
     p_inst.add_argument("--install-skill", action="store_true", help="同时安装通用 SKILL.md 到本地智能体技能目录")
@@ -2154,7 +2376,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.sync_browser_dir:
                 bdirs = detect_browser_extension_dirs()
                 if not bdirs:
-                    raise ValueError("未在本机 Chromium 浏览器中检测到已加载的 RedClipper 扩展目录")
+                    raise ValueError("未在本机 Chromium 浏览器中检测到已加载的 ClipDock 扩展目录")
                 patch["install_dir"] = bdirs[0]["path"]
             if args.install_dir is not None:
                 patch["install_dir"] = args.install_dir

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crisp RGBA PNG icons for RedClipper using Python stdlib only."""
+"""Generate crisp RGBA PNG icons for ClipDock using Python stdlib only."""
 import math
 import pathlib
 import struct

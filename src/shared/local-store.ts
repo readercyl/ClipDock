@@ -1,6 +1,7 @@
 import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, NOTE_COLUMNS, formatRecordForCopy } from "./fields"
 import type { SaveClipResult } from "./messages"
-import type { LookupItemResult, RecentClipItem, XhsBloggerRecord, XhsNoteRecord } from "./types"
+import { inferRecordPlatform } from "./platform"
+import type { LookupItemResult, PlatformId, RecentClipItem, XhsBloggerRecord, XhsNoteRecord } from "./types"
 
 const STORAGE_NOTES_KEY = "redclipper_standalone_notes"
 const STORAGE_CREATORS_KEY = "redclipper_standalone_creators"
@@ -8,7 +9,7 @@ const STORAGE_SCOPES_KEY = "redclipper_standalone_scopes"
 
 export interface StandaloneNoteEntry {
   id: string
-  platform: "xiaohongshu"
+  platform: PlatformId
   note_id: string
   url: string
   type: "视频" | "图文"
@@ -37,8 +38,10 @@ export interface StandaloneNoteEntry {
 
 export interface StandaloneCreatorEntry {
   id: string
-  platform: "xiaohongshu"
+  platform: PlatformId
   platform_uid: string
+  sec_uid?: string
+  douyin_uid?: string
   profile_url: string
   pgy_url: string
   name: string
@@ -50,6 +53,7 @@ export interface StandaloneCreatorEntry {
   fans_count: number | null
   likes_saves_count: number | null
   following_count: number | null
+  notes_count?: number | null
   account_scope: string
   captured_at: string
   updated_at: string
@@ -63,24 +67,66 @@ function isoFromMs(rawMs: unknown): string {
   return new Date().toISOString()
 }
 
-function extractNoteIdFromAny(noteId?: string, url?: string): string {
+function extractNoteKeyParts(noteId?: string, url?: string, platformHint?: string): {
+  platform: PlatformId
+  nid: string
+  key: string
+} {
   const idClean = String(noteId || "").trim()
-  const hex24 = /^(?:xhs:)?([0-9a-f]{24})$/i.exec(idClean)
-  if (hex24) return hex24[1].toLowerCase()
   const urlStr = String(url || "").trim()
-  const urlMatch = /\/(?:explore|discovery\/item)\/([0-9a-f]{24})/i.exec(urlStr)
-  if (urlMatch) return urlMatch[1].toLowerCase()
-  return idClean.replace(/^xhs:/i, "").trim()
+  const dyPref = /^dy:(\d{10,25})$/i.exec(idClean)
+  if (dyPref) return { platform: "douyin", nid: dyPref[1], key: `dy:${dyPref[1]}` }
+  const xhsPref = /^xhs:([0-9a-f]{24})$/i.exec(idClean)
+  if (xhsPref) return { platform: "xiaohongshu", nid: xhsPref[1].toLowerCase(), key: `xhs:${xhsPref[1].toLowerCase()}` }
+
+  const isDy = platformHint === "douyin" || /douyin\.com/i.test(urlStr)
+  if (isDy) {
+    if (/^\d{10,25}$/.test(idClean)) return { platform: "douyin", nid: idClean, key: `dy:${idClean}` }
+    const modal = /[?&]modal_id=(\d{10,25})/i.exec(urlStr)
+    if (modal) return { platform: "douyin", nid: modal[1], key: `dy:${modal[1]}` }
+    const pathMatch = /\/(?:video|note)\/(\d{10,25})/i.exec(urlStr)
+    if (pathMatch) return { platform: "douyin", nid: pathMatch[1], key: `dy:${pathMatch[1]}` }
+    const clean = idClean.replace(/^dy:/i, "").trim()
+    return { platform: "douyin", nid: clean, key: clean ? `dy:${clean}` : "" }
+  }
+
+  const hex24 = /^([0-9a-f]{24})$/i.exec(idClean)
+  if (hex24) return { platform: "xiaohongshu", nid: hex24[1].toLowerCase(), key: `xhs:${hex24[1].toLowerCase()}` }
+  const urlMatch = /\/(?:explore|discovery\/item|red_video)\/([0-9a-f]{24})/i.exec(urlStr)
+  if (urlMatch) return { platform: "xiaohongshu", nid: urlMatch[1].toLowerCase(), key: `xhs:${urlMatch[1].toLowerCase()}` }
+  const clean = idClean.replace(/^xhs:/i, "").trim()
+  return { platform: "xiaohongshu", nid: clean, key: clean ? `xhs:${clean}` : "" }
 }
 
-function extractCreatorIdFromAny(userId?: string, url?: string): string {
+function extractCreatorKeyParts(userId?: string, url?: string, platformHint?: string): {
+  platform: PlatformId
+  uid: string
+  key: string
+} {
   const idClean = String(userId || "").trim()
-  const uidDirect = /^(?:creator:)?([0-9a-zA-Z]{16,32})$/.exec(idClean)
-  if (uidDirect) return uidDirect[1]
   const urlStr = String(url || "").trim()
+  if (idClean.startsWith("dy_creator:")) {
+    const uid = idClean.slice("dy_creator:".length).trim()
+    return { platform: "douyin", uid, key: uid ? `dy_creator:${uid}` : "" }
+  }
+  if (idClean.startsWith("creator:")) {
+    const uid = idClean.slice("creator:".length).trim()
+    return { platform: "xiaohongshu", uid, key: uid ? `creator:${uid}` : "" }
+  }
+
+  const isDy = platformHint === "douyin" || /douyin\.com/i.test(urlStr)
+  if (isDy) {
+    const urlMatch = /\/user\/([^/?#]+)/i.exec(urlStr)
+    const fromUrl = urlMatch && urlMatch[1] !== "self" ? urlMatch[1].trim() : ""
+    const uid = idClean || fromUrl
+    return { platform: "douyin", uid, key: uid ? `dy_creator:${uid}` : "" }
+  }
+
+  const uidDirect = /^([0-9a-zA-Z]{16,32})$/.exec(idClean)
+  if (uidDirect) return { platform: "xiaohongshu", uid: uidDirect[1], key: `creator:${uidDirect[1]}` }
   const urlMatch = /\/user\/profile\/([0-9a-zA-Z]{16,32})/.exec(urlStr)
-  if (urlMatch) return urlMatch[1]
-  return idClean.replace(/^creator:/i, "").trim()
+  if (urlMatch) return { platform: "xiaohongshu", uid: urlMatch[1], key: `creator:${urlMatch[1]}` }
+  return { platform: "xiaohongshu", uid: idClean, key: idClean ? `creator:${idClean}` : "" }
 }
 
 export async function getStandaloneScopes(): Promise<string[]> {
@@ -126,11 +172,13 @@ export function buildStandaloneRecentList(
 ): RecentClipItem[] {
   const items: Array<RecentClipItem & { _ts: number }> = []
   for (const n of notes) {
+    const plat = inferRecordPlatform({ platform: n.platform, id: n.id, url: n.url })
     items.push({
+      platform: plat,
       kind: "note",
       id: n.id,
-      title: n.title || "无标题笔记",
-      subtitle: n.author || "小红书笔记",
+      title: n.title || (plat === "douyin" ? "无标题作品" : "无标题笔记"),
+      subtitle: n.author || (plat === "douyin" ? "抖音作品" : "小红书笔记"),
       url: n.url,
       accountScope: n.account_scope || "默认分组",
       savedAt: n.updated_at || n.collected_at,
@@ -138,11 +186,13 @@ export function buildStandaloneRecentList(
     })
   }
   for (const c of creators) {
+    const plat = inferRecordPlatform({ platform: c.platform, id: c.id, url: c.profile_url })
     items.push({
+      platform: plat,
       kind: "creator",
       id: c.id,
       title: c.name || c.xhs_id || c.platform_uid,
-      subtitle: c.xhs_id || c.ip_location || "小红书博主",
+      subtitle: c.xhs_id || c.ip_location || (plat === "douyin" ? "抖音作者" : "小红书博主"),
       url: c.profile_url,
       accountScope: c.account_scope || "默认分组",
       savedAt: c.updated_at || c.captured_at,
@@ -174,12 +224,12 @@ export async function lookupStandaloneItem(
   url?: string
 ): Promise<LookupItemResult> {
   if (kind === "note") {
-    const nid = extractNoteIdFromAny(id, url)
-    const key = nid ? `xhs:${nid}` : id
+    const { nid, key: rawKey } = extractNoteKeyParts(id, url)
+    const key = rawKey || id
     const notes = await readNotes()
     const cleanUrl = String(url || "").split("?")[0]
     const found = notes.find(
-      (n) => n.id === key || (nid && n.note_id === nid) || (cleanUrl && n.url.split("?")[0] === cleanUrl)
+      (n) => n.id === key || (nid && n.note_id === nid && inferRecordPlatform(n) === inferRecordPlatform({ id: key, url })) || (cleanUrl && n.url.split("?")[0] === cleanUrl)
     )
     if (!found) return { exists: false, id: key }
     return {
@@ -191,12 +241,15 @@ export async function lookupStandaloneItem(
       updatedAt: found.updated_at
     }
   }
-  const uid = extractCreatorIdFromAny(id, url)
-  const key = uid ? `creator:${uid}` : id
+  const { uid, key: rawKey } = extractCreatorKeyParts(id, url)
+  const key = rawKey || id
   const creators = await readCreators()
   const cleanUrl = String(url || "").split("?")[0]
   const found = creators.find(
-    (c) => c.id === key || (uid && c.platform_uid === uid) || (cleanUrl && c.profile_url.split("?")[0] === cleanUrl)
+    (c) =>
+      c.id === key ||
+      (uid && c.platform_uid === uid && inferRecordPlatform(c) === inferRecordPlatform({ id: key, url })) ||
+      (cleanUrl && c.profile_url.split("?")[0] === cleanUrl)
   )
   if (!found) return { exists: false, id: key }
   return {
@@ -215,10 +268,19 @@ export async function saveStandaloneNote(params: {
 }): Promise<SaveClipResult> {
   const [notes, creators, scopes] = await Promise.all([readNotes(), readCreators(), getStandaloneScopes()])
   const r = params.record
-  const nid = extractNoteIdFromAny(r.note_id, r.url)
-  const key = nid ? `xhs:${nid}` : `xhs:${Date.now()}`
-  const cleanUrl = String(r.url || (nid ? `https://www.xiaohongshu.com/explore/${nid}` : "")).trim()
-  const idx = notes.findIndex((n) => n.id === key || (nid && n.note_id === nid))
+  const { platform, nid, key: parsedKey } = extractNoteKeyParts(r.note_id, r.url, r.platform)
+  const prefix = platform === "douyin" ? "dy" : "xhs"
+  const key = parsedKey || `${prefix}:${Date.now()}`
+  const defaultUrl =
+    platform === "douyin"
+      ? nid
+        ? `https://www.douyin.com/video/${nid}`
+        : ""
+      : nid
+        ? `https://www.xiaohongshu.com/explore/${nid}`
+        : ""
+  const cleanUrl = String(r.url || defaultUrl).trim()
+  const idx = notes.findIndex((n) => n.id === key || (nid && n.note_id === nid && inferRecordPlatform(n) === platform))
   const prev = idx >= 0 ? notes[idx] : undefined
 
   const requestedScope = String(params.accountScope || "").trim()
@@ -230,11 +292,11 @@ export async function saveStandaloneNote(params: {
   const nowIso = new Date().toISOString()
   const entry: StandaloneNoteEntry = {
     id: key,
-    platform: "xiaohongshu",
-    note_id: nid || key.replace(/^xhs:/, ""),
+    platform,
+    note_id: nid || key.replace(/^(?:xhs|dy):/, ""),
     url: cleanUrl,
     type: r.type === "视频" ? "视频" : "图文",
-    title: String(r.title || prev?.title || "无标题笔记"),
+    title: String(r.title || prev?.title || (platform === "douyin" ? "无标题作品" : "无标题笔记")),
     content: String(r.content || prev?.content || ""),
     hashtags: Array.isArray(r.tag_list) ? r.tag_list.map(String) : prev?.hashtags || [],
     liked_count: r.liked_count ?? prev?.liked_count ?? null,
@@ -291,10 +353,19 @@ export async function saveStandaloneCreator(params: {
 }): Promise<SaveClipResult> {
   const [notes, creators, scopes] = await Promise.all([readNotes(), readCreators(), getStandaloneScopes()])
   const r = params.record
-  const uid = extractCreatorIdFromAny(r.user_id, r.url)
-  const key = uid ? `creator:${uid}` : `creator:${Date.now()}`
-  const profileUrl = String(r.url || (uid ? `https://www.xiaohongshu.com/user/profile/${uid}` : "")).trim()
-  const idx = creators.findIndex((c) => c.id === key || (uid && c.platform_uid === uid))
+  const { platform, uid, key: parsedKey } = extractCreatorKeyParts(r.sec_uid || r.user_id, r.url, r.platform)
+  const prefix = platform === "douyin" ? "dy_creator" : "creator"
+  const key = parsedKey || `${prefix}:${Date.now()}`
+  const defaultProfileUrl =
+    platform === "douyin"
+      ? uid
+        ? `https://www.douyin.com/user/${uid}`
+        : ""
+      : uid
+        ? `https://www.xiaohongshu.com/user/profile/${uid}`
+        : ""
+  const profileUrl = String(r.url || defaultProfileUrl).trim()
+  const idx = creators.findIndex((c) => c.id === key || (uid && c.platform_uid === uid && inferRecordPlatform(c) === platform))
   const prev = idx >= 0 ? creators[idx] : undefined
 
   const requestedScope = String(params.accountScope || "").trim()
@@ -306,10 +377,12 @@ export async function saveStandaloneCreator(params: {
   const nowIso = new Date().toISOString()
   const entry: StandaloneCreatorEntry = {
     id: key,
-    platform: "xiaohongshu",
-    platform_uid: uid || key.replace(/^creator:/, ""),
+    platform,
+    platform_uid: uid || key.replace(/^(?:dy_creator|creator):/, ""),
+    ...(platform === "douyin" && (r.sec_uid || uid) ? { sec_uid: r.sec_uid || uid } : prev?.sec_uid ? { sec_uid: prev.sec_uid } : {}),
+    ...(r.douyin_uid ? { douyin_uid: r.douyin_uid } : prev?.douyin_uid ? { douyin_uid: prev.douyin_uid } : {}),
     profile_url: profileUrl,
-    pgy_url: String(r.pgy_url || prev?.pgy_url || ""),
+    pgy_url: platform === "douyin" ? "" : String(r.pgy_url || prev?.pgy_url || ""),
     name: String(r.nickname || prev?.name || ""),
     cover_url: String(r.avatar || prev?.cover_url || ""),
     xhs_id: String(r.red_id || prev?.xhs_id || ""),
@@ -319,6 +392,7 @@ export async function saveStandaloneCreator(params: {
     fans_count: r.fans_count ?? prev?.fans_count ?? null,
     likes_saves_count: r.interaction_count ?? prev?.likes_saves_count ?? null,
     following_count: r.follows_count ?? prev?.following_count ?? null,
+    ...(r.note_count !== undefined ? { notes_count: r.note_count } : prev?.notes_count !== undefined ? { notes_count: prev.notes_count } : {}),
     account_scope: resolvedScope,
     captured_at: r.collected_at ? isoFromMs(r.collected_at) : nowIso,
     updated_at: nowIso

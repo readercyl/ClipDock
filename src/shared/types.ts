@@ -1,3 +1,4 @@
+export type PlatformId = "xiaohongshu" | "douyin"
 export type AccountScopeChoice = "auto" | (string & {})
 export type ResolvedAccountScope = string
 
@@ -8,6 +9,7 @@ export type NumberFormatMode = "raw" | "wan" | "wanSuffix"
 export type DurationFormatMode = "human" | "seconds" | "clock"
 
 export interface XhsNoteRecord {
+  platform?: PlatformId
   note_id: string
   url: string
   type: "视频" | "图文"
@@ -28,11 +30,15 @@ export interface XhsNoteRecord {
   duration: number | null
   video_play_url: string
   collected_at: number
+  sec_uid?: string
   raw_note?: Record<string, unknown>
 }
 
 export interface XhsBloggerRecord {
+  platform?: PlatformId
   user_id: string
+  sec_uid?: string
+  douyin_uid?: string
   url: string
   pgy_url: string
   nickname: string
@@ -43,6 +49,7 @@ export interface XhsBloggerRecord {
   desc: string
   interaction_count: number | null
   follows_count: number | null
+  note_count?: number | null
   ip_location: string
   collected_at: number
   raw_blogger?: Record<string, unknown>
@@ -131,6 +138,7 @@ export interface UpdateInfo {
 }
 
 export interface RecentClipItem {
+  platform?: PlatformId
   kind: "note" | "creator"
   id: string
   title: string
@@ -141,6 +149,7 @@ export interface RecentClipItem {
 }
 
 export interface PageContextSummary {
+  platform?: PlatformId
   kind: "note" | "creator" | "unsupported"
   id: string
   url: string
