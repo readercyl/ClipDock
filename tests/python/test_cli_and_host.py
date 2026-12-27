@@ -685,6 +685,55 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(kv_creators[0]["sec_uid"], "MS4wLjABAAAAkv01")
         self.assertEqual(kv_creators[0]["douyin_uid"], "9988")
 
+    def test_workbench_db_sync_and_scopes_detection(self) -> None:
+        import sqlite3
+        wb_dir = self.root / "wb_data"
+        wb_dir.mkdir(parents=True, exist_ok=True)
+        (wb_dir / "config.json").write_text(json.dumps({"scopes": ["主赛道", "副赛道"]}), encoding="utf-8")
+        wb_db = wb_dir / "workbench.db"
+        with sqlite3.connect(str(wb_db)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE wb_items (
+                    table_name TEXT NOT NULL, id TEXT NOT NULL, ref_code TEXT NOT NULL DEFAULT '',
+                    account_scope TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0,
+                    payload TEXT NOT NULL, PRIMARY KEY (table_name, id)
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO wb_items(table_name,id,ref_code,account_scope,created_at,updated_at,sort_order,payload) VALUES (?,?,?,?,?,?,?,?)",
+                ("creators", "dy_creator:MS4wLjABAAAAwb1", "CR-042", "主赛道", "", "", 5, json.dumps({"id": "dy_creator:MS4wLjABAAAAwb1", "ref_code": "CR-042", "starred": True})),
+            )
+        self.assertEqual(self.rc.detect_data_mode(wb_dir), "workbench")
+        self.assertEqual(self.rc.detect_available_scopes(wb_dir), ["主赛道", "副赛道"])
+
+        cfg = self.rc.load_config()
+        cfg["data_dir"] = str(wb_dir)
+        cfg["save_raw"] = False
+        self.rc.save_creator_to_dir(
+            cfg,
+            {"platform": "douyin", "sec_uid": "MS4wLjABAAAAwb1", "nickname": "WB作者", "fans_count": 1000},
+            scope_choice="副赛道",
+        )
+        with sqlite3.connect(str(wb_db)) as conn:
+            row = conn.execute(
+                "SELECT ref_code, account_scope, sort_order, payload FROM wb_items WHERE table_name='creators' AND id='dy_creator:MS4wLjABAAAAwb1'"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "CR-042")
+        self.assertEqual(row[1], "副赛道")
+        self.assertEqual(row[2], 5)
+        self.assertTrue(json.loads(row[3])["starred"])
+
+        self.rc.delete_item(cfg, "creator", "dy_creator:MS4wLjABAAAAwb1")
+        with sqlite3.connect(str(wb_db)) as conn:
+            gone = conn.execute(
+                "SELECT 1 FROM wb_items WHERE table_name='creators' AND id='dy_creator:MS4wLjABAAAAwb1'"
+            ).fetchone()
+        self.assertIsNone(gone)
+
 
 if __name__ == "__main__":
     unittest.main()

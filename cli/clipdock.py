@@ -191,7 +191,7 @@ def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None
     if cfg_file.is_file():
         try:
             wb = json.loads(cfg_file.read_text(encoding="utf-8"))
-            raw_scopes = wb.get("account_scopes") if isinstance(wb, dict) else None
+            raw_scopes = (wb.get("account_scopes") or wb.get("scopes")) if isinstance(wb, dict) else None
             if isinstance(raw_scopes, list):
                 for item in raw_scopes:
                     name = str(item or "").strip()
@@ -409,9 +409,93 @@ def detect_data_mode(data_dir: Path) -> str:
                 return "workbench"
         except Exception:
             pass
+    if (data_dir / "workbench.db").is_file():
+        return "workbench"
     if (data_dir.parent / "app" / "store.py").is_file():
         return "workbench"
     return "folder"
+
+
+def _sync_workbench_upsert(data_dir: Path, table_name: str, entry: Dict[str, Any]) -> None:
+    """Keep an optional co-located workbench.db (wb_items) in sync on every clip write."""
+    wb_db = data_dir / "workbench.db"
+    if not wb_db.is_file():
+        return
+    item_id = str(entry.get("id") or "").strip()
+    if not item_id:
+        return
+    try:
+        with sqlite3.connect(str(wb_db), timeout=10.0) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_items'"
+            ).fetchone()
+            if not has_tbl:
+                return
+            existing = conn.execute(
+                "SELECT sort_order, ref_code, payload FROM wb_items WHERE table_name=? AND id=?",
+                (table_name, item_id),
+            ).fetchone()
+            merged = dict(entry)
+            if existing:
+                sort_order = int(existing[0])
+                ref_code = str(existing[1] or merged.get("ref_code") or "").strip()
+                if ref_code and not merged.get("ref_code"):
+                    merged["ref_code"] = ref_code
+                try:
+                    old_payload = json.loads(existing[2])
+                    if isinstance(old_payload, dict):
+                        if old_payload.get("starred") and not merged.get("starred"):
+                            merged["starred"] = True
+                        for keep_k in ("direction", "learn", "works"):
+                            if old_payload.get(keep_k) and not merged.get(keep_k):
+                                merged[keep_k] = old_payload[keep_k]
+                except Exception:
+                    pass
+            else:
+                row_max = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM wb_items WHERE table_name=?",
+                    (table_name,),
+                ).fetchone()
+                sort_order = int(row_max[0]) + 1 if row_max else 0
+                ref_code = str(merged.get("ref_code") or "").strip()
+            conn.execute(
+                """INSERT OR REPLACE INTO wb_items
+                   (table_name, id, ref_code, account_scope, created_at, updated_at, sort_order, payload)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    table_name,
+                    item_id,
+                    ref_code,
+                    str(merged.get("account_scope") or "").strip(),
+                    str(merged.get("created_at") or merged.get("captured_at") or "").strip(),
+                    str(merged.get("updated_at") or now_utc_iso()).strip(),
+                    sort_order,
+                    json.dumps(merged, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _sync_workbench_delete(data_dir: Path, table_name: str, item_id: str) -> None:
+    wb_db = data_dir / "workbench.db"
+    if not wb_db.is_file() or not item_id:
+        return
+    try:
+        with sqlite3.connect(str(wb_db), timeout=10.0) as conn:
+            conn.execute("PRAGMA busy_timeout=5000")
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_items'"
+            ).fetchone()
+            if not has_tbl:
+                return
+            conn.execute("DELETE FROM wb_items WHERE table_name=? AND id=?", (table_name, item_id))
+            conn.commit()
+    except Exception:
+        pass
 
 
 @contextlib.contextmanager
@@ -1143,7 +1227,9 @@ def delete_item(cfg: Dict[str, Any], kind: str, item_id: str, url: str = "") -> 
         removed = rows_list.pop(idx)
         atomic_json(data_dir / fname, rows_list)
         sync_sqlite_db(cfg, data_dir)
-        return {"deleted": True, "kind": norm_kind, "id": str(removed.get("id") or probe_key)}
+        removed_id = str(removed.get("id") or probe_key)
+        _sync_workbench_delete(data_dir, "creators" if norm_kind == "creator" else "materials", removed_id)
+        return {"deleted": True, "kind": norm_kind, "id": removed_id}
 
 
 def normalize_note_record(
@@ -1455,6 +1541,7 @@ def save_note_to_dir(
             action = "added"
         atomic_json(data_dir / "cases.json", cases)
         sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
+        _sync_workbench_upsert(data_dir, "materials", entry)
 
         raw_path = ""
         if cfg.get("save_raw", True):
@@ -1531,6 +1618,7 @@ def save_creator_to_dir(
             action = "added"
         atomic_json(data_dir / "creators.json", creators)
         sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
+        _sync_workbench_upsert(data_dir, "creators", entry)
 
         raw_path = ""
         if cfg.get("save_raw", True):
