@@ -15,12 +15,12 @@ export interface AgentPromptContext {
 
 export const AGENT_SKILL_MARKDOWN = `---
 name: redclipper
-description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理小红书对标采集浏览器扩展：安装与配置扩展、切换保存目录（data_dir）与分库标签（scopes）、检索或导入导出笔记与博主数据、执行只读 SQL 查询，以及通过 GitHub Releases 在线升级。"
+description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理 ClipDock（原 RedClipper）小红书/抖音对标采集浏览器扩展：安装与配置扩展、切换保存目录（data_dir）与分库标签（scopes）、检索或导入导出作品与作者数据、执行只读 SQL 查询，以及通过 GitHub Releases 在线升级。"
 ---
 
-# RedClipper · 小红书对标采集 Agent Skill
+# ClipDock（原 RedClipper）· 小红书/抖音对标采集 Agent Skill
 
-当用户把 RedClipper 仓库交给你安装到浏览器，或需要让你读取、检索、SQL 分析本地采集的小红书笔记与博主数据时，按本技能执行。
+当用户把 ClipDock（仓库 \`readercyl/RedClipper\`）交给你安装到浏览器，或需要让你读取、检索、SQL 分析本地采集的小红书与抖音作品及作者数据时，按本技能执行。
 
 ## 一、帮用户首次安装到浏览器（macOS / Linux / Windows）
 
@@ -127,7 +127,7 @@ export function buildAgentPrompt(scenario: AgentPromptScenario, ctx: AgentPrompt
 
   if (scenario === "setup") {
     return [
-      "我正在使用开源小红书对标采集扩展「RedClipper」（仓库 https://github.com/" + repo + " ），请帮我完成本机配置并接入你的工作流：",
+      "我正在使用开源小红书/抖音采集扩展「ClipDock」（原 RedClipper，仓库 https://github.com/" + repo + " ），请帮我完成本机配置并接入你的工作流：",
       "",
       "1. 如果我还没解压扩展，可直接从最新 Release 一键下载（只用复制功能可加 --extension-only，跳过本机助手）：",
       `   - 仅复制（最轻量）：curl -fsSL https://raw.githubusercontent.com/${repo}/main/scripts/install-from-release.sh | bash -s -- --extension-only`,
@@ -145,7 +145,7 @@ export function buildAgentPrompt(scenario: AgentPromptScenario, ctx: AgentPrompt
     const noteFields = NOTE_COLUMNS.map((c) => c.name).join("、")
     const bloggerFields = BLOGGER_COLUMNS.map((c) => c.name).join("、")
     return [
-      "我已安装小红书采集扩展「RedClipper」，接下来会直接从网页复制笔记或博主的结构化字段（或导出 CSV / JSON）发给你分析：",
+      "我已安装小红书/抖音采集扩展「ClipDock」，接下来会直接从网页复制作品或作者的结构化字段（或导出 CSV / JSON）发给你分析：",
       "",
       `- 笔记共 ${NOTE_COLUMNS.length} 项字段：${noteFields}`,
       `- 博主共 ${BLOGGER_COLUMNS.length} 项字段：${bloggerFields}`,
@@ -159,7 +159,7 @@ export function buildAgentPrompt(scenario: AgentPromptScenario, ctx: AgentPrompt
     : `如已安装本机助手可用 \`redclipper status --json\` 获取路径；若当前只用浏览器独立模式，可在设置页直接导出 JSON / CSV，或运行一次安装脚本后启用本地库（默认目录参考：${dataDir}）`
 
   return [
-    "我正在使用小红书对标采集浏览器扩展「RedClipper」管理本地对标库，请作为我的智能体协助读取、检索与分析这些数据：",
+    "我正在使用小红书/抖音对标采集浏览器扩展「ClipDock」（原 RedClipper）管理本地对标库，请作为我的智能体协助读取、检索与分析这些数据：",
     "",
     `1. 对接位置（${statusLine}）：`,
     `   - 本地 SQLite 数据库：${dbPath}（含 notes / creators 表，支持只读 SQL 查询）`,

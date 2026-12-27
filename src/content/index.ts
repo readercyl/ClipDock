@@ -1,4 +1,4 @@
-import { BLOGGER_COLUMNS, NOTE_COLUMNS, formatRecordForCopy } from "../shared/fields"
+import { getBloggerColumns, getNoteColumns, formatRecordForCopy } from "../shared/fields"
 import {
   iconAlertCircle,
   iconBookmarkPlus,
@@ -9,6 +9,7 @@ import {
   iconSettings
 } from "../shared/icons"
 import type { BridgeResponse, ContentRequest, SaveClipResult } from "../shared/messages"
+import { normalizeTargetFromUrl, resolvePlatformLabel } from "../shared/platform"
 import { loadPreferences } from "../shared/prefs"
 import type {
   AccountScopeChoice,
@@ -16,11 +17,11 @@ import type {
   LookupItemResult,
   NativeBridgeStatus,
   PageContextSummary,
+  PlatformId,
   RecentClipItem,
   XhsBloggerRecord,
   XhsNoteRecord
 } from "../shared/types"
-import { normalizeXhsIdFromUrl } from "../shared/xhs-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 const HOST_ATTR = "data-redclipper-bar"
@@ -61,7 +62,7 @@ function callMainBridge<T>(action: string, payload: Record<string, unknown> = {}
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     const timer = setTimeout(() => {
       pendingCalls.delete(requestId)
-      reject(new Error("读取小红书页面数据超时，请刷新后重试"))
+      reject(new Error("读取页面数据超时，请刷新后重试"))
     }, 15000)
     pendingCalls.set(requestId, {
       resolve: (data) => resolve(data as T),
@@ -110,12 +111,13 @@ async function executeSaveAction(params: {
   isAdSample?: boolean
   brandName?: string
 }): Promise<SaveClipResult> {
-  const info = normalizeXhsIdFromUrl(location.href)
+  const info = normalizeTargetFromUrl(location.href)
   const prefs = await loadPreferences()
   const scope = params.scope || prefs.defaultScope || "auto"
 
   if (info.kind === "note") {
     const record = await collectCurrentNote()
+    if (info.platform && !record.platform) record.platform = info.platform
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_NOTE",
       record,
@@ -131,6 +133,7 @@ async function executeSaveAction(params: {
 
   if (info.kind === "creator") {
     const record = await collectCurrentCreator()
+    if (info.platform && !record.platform) record.platform = info.platform
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_CREATOR",
       record,
@@ -142,63 +145,72 @@ async function executeSaveAction(params: {
     return res.data
   }
 
-  throw new Error("请先打开小红书笔记详情或博主主页")
+  throw new Error("请先打开小红书笔记／博主主页，或抖音作品／作者主页")
 }
 
 async function executeCopyAction(params: {
   format?: CopyFormat
   fieldKey?: string
 }): Promise<{ kind: "note" | "creator"; label: string }> {
-  const info = normalizeXhsIdFromUrl(location.href)
+  const info = normalizeTargetFromUrl(location.href)
+  const platform: PlatformId = info.platform || "xiaohongshu"
   const prefs = await loadPreferences()
+  const noteCols = getNoteColumns(platform)
+  const bloggerCols = getBloggerColumns(platform)
 
   if (info.kind === "note") {
     const record = await collectCurrentNote()
     if (params.fieldKey) {
-      const col = NOTE_COLUMNS.find((c) => c.key === params.fieldKey)
+      const col = noteCols.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
       const single = (record as unknown as Record<string, unknown>)[col.key]
       const text = Array.isArray(single) ? single.join(",") : String(single ?? "").trim()
-      if (!text) throw new Error(`当前笔记的「${col.name}」为空`)
+      if (!text) throw new Error(`当前内容的「${col.name}」为空`)
       await copyTextToClipboard(text)
       return { kind: "note", label: col.name }
     }
     const text = formatRecordForCopy({
       record,
-      columns: NOTE_COLUMNS,
+      columns: noteCols,
       selectedKeys: prefs.copy.noteFields,
       prefs: prefs.copy,
       formatOverride: params.format
     })
-    if (!text.trim()) throw new Error("没有可复制的笔记字段")
+    if (!text.trim()) throw new Error("没有可复制的作品字段")
     await copyTextToClipboard(text)
-    return { kind: "note", label: params.format ? params.format.toUpperCase() : "全部笔记字段" }
+    return {
+      kind: "note",
+      label: params.format ? params.format.toUpperCase() : platform === "douyin" ? "全部作品字段" : "全部笔记字段"
+    }
   }
 
   if (info.kind === "creator") {
     const record = await collectCurrentCreator()
     if (params.fieldKey) {
-      const col = BLOGGER_COLUMNS.find((c) => c.key === params.fieldKey)
+      const col = bloggerCols.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
       const single = (record as unknown as Record<string, unknown>)[col.key]
       const text = Array.isArray(single) ? single.join(",") : String(single ?? "").trim()
-      if (!text) throw new Error(`当前博主的「${col.name}」为空`)
+      if (!text) throw new Error(`当前作者的「${col.name}」为空`)
       await copyTextToClipboard(text)
       return { kind: "creator", label: col.name }
     }
     const text = formatRecordForCopy({
       record,
-      columns: BLOGGER_COLUMNS,
+      columns: bloggerCols,
       selectedKeys: prefs.copy.bloggerFields,
       prefs: prefs.copy,
       formatOverride: params.format
     })
-    if (!text.trim()) throw new Error("没有可复制的博主字段")
+    if (!text.trim()) throw new Error("没有可复制的作者字段")
     await copyTextToClipboard(text)
-    return { kind: "creator", label: params.format ? params.format.toUpperCase() : "全部博主字段" }
+    return {
+      kind: "creator",
+      label: params.format ? params.format.toUpperCase() : platform === "douyin" ? "全部作者字段" : "全部博主字段"
+    }
   }
 
-  throw new Error("请先打开小红书笔记详情或博主主页")
+  throw new Error("请先打开小红书笔记／博主主页，或抖音作品／作者主页")
 }
 
 const SHADOW_CSS = `
@@ -284,6 +296,7 @@ function isEventInside(event: Event, targets: Array<EventTarget | null>): boolea
 class ActionBarManager {
   private currentKey = ""
   private currentMode: "before" | "append" | "floating" | "dock" | "" = ""
+  private lastPlatform: PlatformId = "xiaohongshu"
   private lastKind: "note" | "creator" | "unknown" = "unknown"
   private lastItemId = ""
   private hostEl: HTMLElement | null = null
@@ -317,7 +330,8 @@ class ActionBarManager {
   }
 
   public sync(): void {
-    const info = normalizeXhsIdFromUrl(location.href)
+    const info = normalizeTargetFromUrl(location.href)
+    if (info.platform) this.lastPlatform = info.platform
     if (info.kind === "unknown") {
       if (!document.body) return
       const dockKey = "dock:browse"
@@ -333,7 +347,7 @@ class ActionBarManager {
       return
     }
 
-    const targetKey = `${info.kind}:${info.id}`
+    const targetKey = `${info.platform || "xhs"}:${info.kind}:${info.id}`
     const anchor = this.findMountTarget(info.kind)
     if (!anchor) return
 
@@ -370,7 +384,7 @@ class ActionBarManager {
   }
 
   public onSavedExternal(kind: "note" | "creator", _id: string, accountScope: string): void {
-    if (!this.shadow || !this.currentKey.startsWith(`${kind}:`)) return
+    if (!this.shadow || !this.currentKey.includes(`:${kind}:`)) return
     if (!this.lastBridgeConnected) this.lastStandaloneTotal = Math.max(1, this.lastStandaloneTotal)
     this.applySurfaceLayout()
     this.applyLibraryState(true, accountScope)
@@ -389,12 +403,22 @@ class ActionBarManager {
           sub.textContent = ""
           sub.hidden = true
         }
-        if (hint) hint.textContent = "打开笔记或博主主页，即可一键复制或暂存。"
+        if (hint) {
+          hint.textContent =
+            this.lastPlatform === "douyin"
+              ? "打开作品或作者主页，即可一键复制或暂存。"
+              : "打开笔记或博主主页，即可一键复制或暂存。"
+        }
         if (recentBox) recentBox.hidden = true
         if (refreshBtn) refreshBtn.hidden = true
       } else {
         if (sub) sub.hidden = false
-        if (hint) hint.textContent = "点开任意笔记详情或博主主页，右上角会自动显示操作条。"
+        if (hint) {
+          hint.textContent =
+            this.lastPlatform === "douyin"
+              ? "点开任意作品详情或作者主页，右上角会自动显示操作条。"
+              : "点开任意笔记详情或博主主页，右上角会自动显示操作条。"
+        }
         if (recentBox) recentBox.hidden = false
         if (refreshBtn) refreshBtn.hidden = false
       }
@@ -421,7 +445,16 @@ class ActionBarManager {
     copyBtn?.classList.toggle("rc-btn-primary", !libActive)
     menuBtn?.classList.toggle("rc-btn-primary", !libActive)
     if (copyText) {
-      copyText.textContent = libActive ? "复制" : this.lastKind === "creator" ? "复制博主" : "复制笔记"
+      const isDy = this.lastPlatform === "douyin"
+      copyText.textContent = libActive
+        ? "复制"
+        : this.lastKind === "creator"
+          ? isDy
+            ? "复制作者"
+            : "复制博主"
+          : isDy
+            ? "复制作品"
+            : "复制笔记"
     }
   }
 
@@ -493,7 +526,7 @@ class ActionBarManager {
   }
 
   private async refreshSyncState(kind: "note" | "creator", itemId: string): Promise<void> {
-    const keySnapshot = `${kind}:${itemId}`
+    const keySnapshot = `${this.lastPlatform}:${kind}:${itemId}`
     this.refreshInFlight = true
     try {
       const needBridgeMeta = Date.now() - this.bridgeMetaLoadedAt > 60000
@@ -581,7 +614,7 @@ class ActionBarManager {
             ? items
                 .map((it) => {
                   const safeHref = this.sanitizeHttpUrl(it.url)
-                  const label = `${it.kind === "note" ? "[笔记]" : "[博主]"} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}`
+                  const label = `${it.kind === "note" ? (it.platform === "douyin" ? "[抖音]" : "[笔记]") : (it.platform === "douyin" ? "[作者]" : "[博主]")} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}`
                   return safeHref
                     ? `<a class="rc-dock-item" href="${this.escapeHtml(safeHref)}" target="_blank" rel="noreferrer noopener">${label}</a>`
                     : `<span class="rc-dock-item">${label}</span>`
@@ -683,17 +716,17 @@ class ActionBarManager {
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
       <div class="rc-dock">
-        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper">
+        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 ClipDock">
           <span class="rc-dot"></span>
-          <span class="rc-dock-brand">RedClipper</span>
+          <span class="rc-dock-brand">ClipDock</span>
           <span class="rc-dock-sub" id="rc-dock-sub" hidden></span>
         </button>
         <div class="rc-dock-card" id="rc-dock-card">
           <div class="rc-dock-head">
-            <span>RedClipper</span>
+            <span>ClipDock</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint" id="rc-dock-hint">打开笔记或博主主页，即可一键复制或暂存。</p>
+          <p class="rc-dock-hint" id="rc-dock-hint">打开作品或作者主页，即可一键复制或暂存。</p>
           <div class="rc-dock-recent" id="rc-dock-recent" hidden></div>
           <div class="rc-dock-foot">
             <button type="button" class="rc-btn" id="rc-dock-refresh" hidden>刷新同步</button>
@@ -766,24 +799,47 @@ class ActionBarManager {
     this.hostEl = host
     this.shadow = shadow
 
+    const isDy = this.lastPlatform === "douyin"
     const quickFields =
       kind === "note"
-        ? [
-            { key: "note_id", label: "复制笔记ID" },
-            { key: "title", label: "复制笔记标题" },
-            { key: "content", label: "复制笔记正文" },
-            { key: "user.user_id", label: "复制博主ID" },
-            { key: "user.nickname", label: "复制博主昵称" }
-          ]
-        : [
-            { key: "user_id", label: "复制博主ID" },
-            { key: "red_id", label: "复制小红书号" },
-            { key: "nickname", label: "复制博主昵称" },
-            { key: "desc", label: "复制博主简介" }
-          ]
+        ? isDy
+          ? [
+              { key: "note_id", label: "复制作品ID" },
+              { key: "title", label: "复制作品标题" },
+              { key: "content", label: "复制作品文案" },
+              { key: "user.user_id", label: "复制作者ID" },
+              { key: "user.nickname", label: "复制作者昵称" }
+            ]
+          : [
+              { key: "note_id", label: "复制笔记ID" },
+              { key: "title", label: "复制笔记标题" },
+              { key: "content", label: "复制笔记正文" },
+              { key: "user.user_id", label: "复制博主ID" },
+              { key: "user.nickname", label: "复制博主昵称" }
+            ]
+        : isDy
+          ? [
+              { key: "user_id", label: "复制作者sec_uid" },
+              { key: "red_id", label: "复制抖音号" },
+              { key: "nickname", label: "复制作者昵称" },
+              { key: "desc", label: "复制作者简介" }
+            ]
+          : [
+              { key: "user_id", label: "复制博主ID" },
+              { key: "red_id", label: "复制小红书号" },
+              { key: "nickname", label: "复制博主昵称" },
+              { key: "desc", label: "复制博主简介" }
+            ]
 
-    const copyTitle = kind === "note" ? "复制全部笔记字段" : "复制全部博主字段"
-    const badgeLabel = kind === "note" ? "RedClipper · 笔记" : "RedClipper · 博主"
+    const copyTitle =
+      kind === "note"
+        ? isDy
+          ? "复制全部作品字段"
+          : "复制全部笔记字段"
+        : isDy
+          ? "复制全部作者字段"
+          : "复制全部博主字段"
+    const badgeLabel = `ClipDock · ${resolvePlatformLabel(this.lastPlatform)} · ${kind === "note" ? (isDy ? "作品" : "笔记") : isDy ? "作者" : "博主"}`
 
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
@@ -823,7 +879,7 @@ class ActionBarManager {
               ${quickFields.map((f) => `<button type="button" data-field="${f.key}">${f.label}</button>`).join("")}
             </div>
           </div>
-          <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 RedClipper 设置" aria-label="设置">
+          <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 ClipDock 设置" aria-label="设置">
             ${iconSettings(12)}
           </button>
           <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起为迷你卡片" aria-label="收起">

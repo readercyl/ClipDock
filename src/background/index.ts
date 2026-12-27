@@ -417,9 +417,10 @@ chrome.runtime.onMessage.addListener(
             const recent = Array.isArray(res.data.recent)
               ? res.data.recent
               : await appendRecentClip({
+                  platform: message.record.platform,
                   kind: "note",
                   id: res.data.id,
-                  title: message.record.title || "无标题笔记",
+                  title: message.record.title || (message.record.platform === "douyin" ? "无标题作品" : "无标题笔记"),
                   subtitle: message.record["user.nickname"] || "",
                   url: message.record.url,
                   accountScope: res.data.account_scope,
@@ -464,6 +465,7 @@ chrome.runtime.onMessage.addListener(
             const recent = Array.isArray(res.data.recent)
               ? res.data.recent
               : await appendRecentClip({
+                  platform: message.record.platform,
                   kind: "creator",
                   id: res.data.id,
                   title: message.record.nickname || message.record.red_id || message.record.user_id,
@@ -573,6 +575,7 @@ chrome.runtime.onMessage.addListener(
             const snap = await exportStandaloneSnapshot()
             const notesPayload = snap.notes.map((n) => ({
               record: {
+                platform: n.platform,
                 note_id: n.note_id,
                 url: n.url,
                 type: n.type,
@@ -600,7 +603,10 @@ chrome.runtime.onMessage.addListener(
             }))
             const creatorsPayload = snap.creators.map((c) => ({
               record: {
+                platform: c.platform,
                 user_id: c.platform_uid,
+                ...(c.sec_uid ? { sec_uid: c.sec_uid } : {}),
+                ...(c.douyin_uid ? { douyin_uid: c.douyin_uid } : {}),
                 url: c.profile_url,
                 pgy_url: c.pgy_url,
                 nickname: c.name,
@@ -611,6 +617,7 @@ chrome.runtime.onMessage.addListener(
                 desc: c.bio,
                 interaction_count: c.likes_saves_count,
                 follows_count: c.following_count,
+                ...(c.notes_count !== null && c.notes_count !== undefined ? { note_count: c.notes_count } : {}),
                 ip_location: c.ip_location,
                 collected_at: c.captured_at ? Date.parse(c.captured_at) || Date.now() : Date.now()
               },

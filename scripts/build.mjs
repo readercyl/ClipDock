@@ -19,6 +19,7 @@ await build({
   entryPoints: [
     "src/background/index.ts",
     "src/injected/main-bridge.ts",
+    "src/injected/douyin-bridge.ts",
     "src/content/index.ts",
     "src/popup/index.ts",
     "src/options/index.ts"

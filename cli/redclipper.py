@@ -36,7 +36,7 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
-HOST_VERSION = "0.3.0"
+HOST_VERSION = "0.4.0"
 NATIVE_HOST_NAME = "com.redclipper.host"
 LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
@@ -473,6 +473,7 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
         );
         CREATE TABLE IF NOT EXISTS notes (
             id TEXT PRIMARY KEY,
+            platform TEXT DEFAULT 'xiaohongshu',
             note_id TEXT,
             url TEXT,
             note_type TEXT,
@@ -495,11 +496,9 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
             brand_name TEXT,
             raw_json TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_notes_scope ON notes(account_scope);
-        CREATE INDEX IF NOT EXISTS idx_notes_captured ON notes(captured_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_notes_likes ON notes(likes DESC);
         CREATE TABLE IF NOT EXISTS creators (
             id TEXT PRIMARY KEY,
+            platform TEXT DEFAULT 'xiaohongshu',
             platform_uid TEXT,
             profile_url TEXT,
             name TEXT,
@@ -515,6 +514,20 @@ def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
             updated_at TEXT,
             raw_json TEXT NOT NULL
         );
+        """
+    )
+    # Idempotent migration for existing SQLite DBs created before multi-platform support
+    for tbl in ("notes", "creators"):
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "platform" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN platform TEXT DEFAULT 'xiaohongshu'")
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_notes_platform ON notes(platform);
+        CREATE INDEX IF NOT EXISTS idx_notes_scope ON notes(account_scope);
+        CREATE INDEX IF NOT EXISTS idx_notes_captured ON notes(captured_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notes_likes ON notes(likes DESC);
+        CREATE INDEX IF NOT EXISTS idx_creators_platform ON creators(platform);
         CREATE INDEX IF NOT EXISTS idx_creators_scope ON creators(account_scope);
         CREATE INDEX IF NOT EXISTS idx_creators_fans ON creators(fans_count DESC);
         """
@@ -563,6 +576,7 @@ def sync_sqlite_db(
             note_rows.append(
                 (
                     str(row.get("id") or ""),
+                    _infer_platform(row.get("platform"), row.get("id"), row.get("url")),
                     str(row.get("note_id") or ""),
                     str(row.get("url") or ""),
                     str(row.get("note_type") or ""),
@@ -589,10 +603,10 @@ def sync_sqlite_db(
         conn.executemany(
             """
             INSERT OR REPLACE INTO notes (
-                id, note_id, url, note_type, title, content, account_scope, author, author_uid,
+                id, platform, note_id, url, note_type, title, content, account_scope, author, author_uid,
                 likes, collects, comments, shares, fans_count, image_count, duration_sec,
                 published_at, captured_at, updated_at, is_ad_sample, brand_name, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             note_rows,
         )
@@ -605,6 +619,7 @@ def sync_sqlite_db(
             creator_rows.append(
                 (
                     str(row.get("id") or ""),
+                    _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url")),
                     str(row.get("platform_uid") or ""),
                     str(row.get("profile_url") or ""),
                     str(row.get("name") or ""),
@@ -624,10 +639,10 @@ def sync_sqlite_db(
         conn.executemany(
             """
             INSERT OR REPLACE INTO creators (
-                id, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
+                id, platform, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
                 account_scope, fans_count, likes_saves_count, following_count,
                 captured_at, updated_at, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             creator_rows,
         )
@@ -770,8 +785,56 @@ def _parse_ts_epoch(raw: Any) -> float:
         return 0.0
 
 
-def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
+def _infer_platform(platform: Any = "", item_id: Any = "", url: Any = "") -> str:
+    raw = str(platform or "").strip().lower()
+    if raw in ("douyin", "抖音", "dy"):
+        return "douyin"
+    if raw in ("xiaohongshu", "小红书", "xhs"):
+        return "xiaohongshu"
+    sid = str(item_id or "").strip()
+    if sid.startswith(("dy:", "dy_creator:")):
+        return "douyin"
+    if sid.startswith(("xhs:", "creator:")):
+        return "xiaohongshu"
+    u = str(url or "").strip().lower()
+    if "douyin.com" in u:
+        return "douyin"
+    return "xiaohongshu"
+
+
+def _note_probe_key(note_id: Any = "", url: Any = "", platform: Any = "") -> Tuple[str, str, str]:
     raw_id = str(note_id or "").strip()
+    clean_url = str(url or "").strip()
+    plat = _infer_platform(platform, raw_id, clean_url)
+
+    # Douyin numeric aweme_id
+    if re.fullmatch(r"dy:\d{10,25}", raw_id, re.IGNORECASE):
+        nid = raw_id.split(":", 1)[1]
+        if not clean_url:
+            clean_url = f"https://www.douyin.com/video/{nid}"
+        return nid, clean_url, f"dy:{nid}"
+    if plat == "douyin":
+        if re.fullmatch(r"\d{10,25}", raw_id):
+            nid = raw_id
+            if not clean_url:
+                clean_url = f"https://www.douyin.com/video/{nid}"
+            return nid, clean_url, f"dy:{nid}"
+        if clean_url:
+            m_modal = re.search(r"[?&]modal_id=(\d{10,25})", clean_url)
+            if m_modal:
+                nid = m_modal.group(1)
+                return nid, clean_url, f"dy:{nid}"
+            m_path = re.search(r"/(?:video|note)/(\d{10,25})", clean_url)
+            if m_path:
+                nid = m_path.group(1)
+                return nid, clean_url, f"dy:{nid}"
+        if raw_id.startswith("url:"):
+            return "", clean_url, raw_id
+        if clean_url:
+            return "", clean_url, "url:" + hashlib.sha256(clean_url.split("?")[0].encode("utf-8")).hexdigest()[:24]
+        return "", "", ""
+
+    # Xiaohongshu 24-hex note_id
     if re.fullmatch(r"xhs:[0-9a-fA-F]{24}", raw_id):
         nid = raw_id.split(":", 1)[1].lower()
     elif re.fullmatch(r"[0-9a-fA-F]{24}", raw_id):
@@ -779,7 +842,6 @@ def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
     else:
         nid = ""
 
-    clean_url = str(url or "").strip()
     if not clean_url and nid:
         clean_url = f"https://www.xiaohongshu.com/explore/{nid}"
 
@@ -794,6 +856,31 @@ def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
             return nid, clean_url, f"xhs:{nid}"
         return "", clean_url, "url:" + hashlib.sha256(clean_url.split("?")[0].encode("utf-8")).hexdigest()[:24]
     return "", "", ""
+
+
+def _creator_probe_key(user_id: Any = "", url: Any = "", platform: Any = "") -> Tuple[str, str, str]:
+    raw_id = str(user_id or "").strip()
+    clean_url = str(url or "").strip()
+    plat = _infer_platform(platform, raw_id, clean_url)
+    if raw_id.startswith("dy_creator:"):
+        uid = raw_id[len("dy_creator:"):].strip()
+        return "douyin", uid, f"dy_creator:{uid}" if uid else raw_id
+    if raw_id.startswith("creator:"):
+        uid = raw_id[len("creator:"):].strip()
+        return "xiaohongshu", uid, f"creator:{uid}" if uid else raw_id
+    if plat == "douyin":
+        uid = raw_id
+        if not uid and clean_url:
+            m = re.search(r"/user/([^/?#]+)", clean_url)
+            if m and m.group(1) != "self":
+                uid = m.group(1).strip()
+        return "douyin", uid, f"dy_creator:{uid}" if uid else ""
+    uid = raw_id
+    if not uid and clean_url:
+        m = re.search(r"/user/profile/([0-9a-zA-Z]+)", clean_url)
+        if m:
+            uid = m.group(1)
+    return "xiaohongshu", uid, f"creator:{uid}" if uid else ""
 
 
 def _record_ts_str(row: Dict[str, Any], is_creator: bool = False) -> str:
@@ -819,15 +906,19 @@ def _build_recent_list(
         if not isinstance(row, dict):
             continue
         ts_str = _record_ts_str(row, is_creator=False)
-        title = str(row.get("title") or row.get("content") or row.get("id") or "未命名笔记").strip()
+        plat = _infer_platform(row.get("platform"), row.get("id"), row.get("url"))
+        default_title = "未命名作品" if plat == "douyin" else "未命名笔记"
+        default_sub = "抖音作品" if plat == "douyin" else "小红书笔记"
+        title = str(row.get("title") or row.get("content") or row.get("id") or default_title).strip()
         combined.append(
             (
                 _parse_ts_epoch(ts_str),
                 {
+                    "platform": plat,
                     "kind": "note",
                     "id": str(row.get("id") or row.get("note_id") or ""),
                     "title": title[:80],
-                    "subtitle": str(row.get("author") or "小红书笔记"),
+                    "subtitle": str(row.get("author") or default_sub),
                     "url": str(row.get("url") or ""),
                     "accountScope": str(row.get("account_scope") or ""),
                     "savedAt": ts_str,
@@ -838,13 +929,16 @@ def _build_recent_list(
         if not isinstance(row, dict):
             continue
         ts_str = _record_ts_str(row, is_creator=True)
+        plat = _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url"))
         fans = row.get("fans_count")
-        subtitle = f"粉丝 {fans}" if fans is not None else "小红书博主"
-        title = str(row.get("name") or row.get("xhs_id") or row.get("id") or "未命名博主").strip()
+        default_sub = "抖音作者" if plat == "douyin" else "小红书博主"
+        subtitle = f"粉丝 {fans}" if fans is not None else default_sub
+        title = str(row.get("name") or row.get("xhs_id") or row.get("id") or ("未命名作者" if plat == "douyin" else "未命名博主")).strip()
         combined.append(
             (
                 _parse_ts_epoch(ts_str),
                 {
+                    "platform": plat,
                     "kind": "creator",
                     "id": str(row.get("id") or row.get("platform_uid") or ""),
                     "title": title[:80],
@@ -897,20 +991,26 @@ def _get_lookup_index(path: Path, kind: str, rows: List[Dict[str, Any]]) -> Dict
             continue
         if kind == "note":
             rid = str(row.get("id") or "").strip()
+            plat = _infer_platform(row.get("platform"), rid, row.get("url"))
             nid = str(row.get("note_id") or "").strip().lower()
             ubase = str(row.get("url") or "").split("?")[0].strip()
             if rid and f"id:{rid}" not in index:
                 index[f"id:{rid}"] = idx
+            if nid and f"nid:{plat}:{nid}" not in index:
+                index[f"nid:{plat}:{nid}"] = idx
             if nid and f"nid:{nid}" not in index:
                 index[f"nid:{nid}"] = idx
             if ubase and f"url:{ubase}" not in index:
                 index[f"url:{ubase}"] = idx
         else:
             rid = str(row.get("id") or "").strip()
+            plat = _infer_platform(row.get("platform"), rid, row.get("profile_url"))
             uid = str(row.get("platform_uid") or "").strip()
             ubase = str(row.get("profile_url") or "").split("?")[0].strip()
             if rid and f"id:{rid}" not in index:
                 index[f"id:{rid}"] = idx
+            if uid and f"uid:{plat}:{uid}" not in index:
+                index[f"uid:{plat}:{uid}"] = idx
             if uid and f"uid:{uid}" not in index:
                 index[f"uid:{uid}"] = idx
             if ubase and f"url:{ubase}" not in index:
@@ -930,32 +1030,28 @@ def _match_item_index_fast(
     index = _get_lookup_index(path, kind, rows)
     if kind == "note":
         nid, _, probe_key = _note_probe_key(clean_id, clean_url)
+        plat = _infer_platform("", probe_key or clean_id, clean_url)
         url_base = clean_url.split("?")[0].strip()
         for k in (
             f"id:{probe_key}" if probe_key else "",
-            f"nid:{nid}" if nid else "",
+            f"nid:{plat}:{nid}" if nid else "",
             f"url:{url_base}" if url_base else "",
         ):
             if k and k in index:
                 return index[k], probe_key or clean_id
         return None, probe_key or clean_id
 
-    uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
-    if not uid and clean_url:
-        m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
-        if m:
-            uid = m.group(1)
+    plat, uid, probe_cid = _creator_probe_key(clean_id, clean_url)
     url_base = clean_url.split("?")[0].strip()
-    probe_cid = f"creator:{uid}" if uid else clean_id
     for k in (
         f"id:{clean_id}" if clean_id else "",
-        f"id:creator:{uid}" if uid else "",
-        f"uid:{uid}" if uid else "",
+        f"id:{probe_cid}" if probe_cid else "",
+        f"uid:{plat}:{uid}" if uid else "",
         f"url:{url_base}" if url_base else "",
     ):
         if k and k in index:
-            return index[k], probe_cid
-    return None, probe_cid
+            return index[k], probe_cid or clean_id
+    return None, probe_cid or clean_id
 
 
 def _match_item_index(rows: List[Dict[str, Any]], kind: str, item_id: str = "", url: str = "") -> Tuple[Optional[int], str]:
@@ -963,35 +1059,34 @@ def _match_item_index(rows: List[Dict[str, Any]], kind: str, item_id: str = "", 
     clean_url = str(url or "").strip()
     if kind == "note":
         nid, _, probe_key = _note_probe_key(clean_id, clean_url)
+        plat = _infer_platform("", probe_key or clean_id, clean_url)
         url_base = clean_url.split("?")[0]
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 continue
+            rplat = _infer_platform(row.get("platform"), row.get("id"), row.get("url"))
             if (
                 (probe_key and row.get("id") == probe_key)
-                or (nid and str(row.get("note_id") or "").lower() == nid)
+                or (nid and rplat == plat and str(row.get("note_id") or "").lower() == nid)
                 or (url_base and str(row.get("url") or "").split("?")[0] == url_base)
             ):
                 return idx, probe_key or clean_id
         return None, probe_key or clean_id
 
-    uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
-    if not uid and clean_url:
-        m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
-        if m:
-            uid = m.group(1)
+    plat, uid, probe_cid = _creator_probe_key(clean_id, clean_url)
     url_base = clean_url.split("?")[0]
-    probe_cid = f"creator:{uid}" if uid else clean_id
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
+        rplat = _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url"))
         if (
             (clean_id and row.get("id") == clean_id)
-            or (uid and (row.get("platform_uid") == uid or row.get("id") == f"creator:{uid}"))
+            or (probe_cid and row.get("id") == probe_cid)
+            or (uid and rplat == plat and row.get("platform_uid") == uid)
             or (url_base and str(row.get("profile_url") or "").split("?")[0] == url_base)
         ):
-            return idx, probe_cid
-    return None, probe_cid
+            return idx, probe_cid or clean_id
+    return None, probe_cid or clean_id
 
 
 def lookup_item(cfg: Dict[str, Any], kind: str, item_id: str = "", url: str = "") -> Dict[str, Any]:
@@ -1054,9 +1149,11 @@ def normalize_note_record(
     is_ad_sample: Optional[bool] = None,
     brand_name: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    nid, url, key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
+    plat = _infer_platform(record.get("platform"), record.get("note_id"), record.get("url"))
+    nid, url, key = _note_probe_key(record.get("note_id") or "", record.get("url") or "", platform=plat)
     if not url:
-        raise ValueError("缺少有效的笔记链接或笔记ID")
+        raise ValueError("缺少有效的作品链接或ID")
+    plat = _infer_platform(plat, key, url)
 
     old = dict(existing or {})
     merged = dict(old)
@@ -1095,8 +1192,9 @@ def normalize_note_record(
     cap_iso = now_cn_iso(cap_ts) if cap_ts else ts
 
     merged["id"] = key
+    merged["platform"] = plat
     if nid:
-        merged["note_id"] = nid.lower()
+        merged["note_id"] = nid.lower() if plat == "xiaohongshu" else nid
     merged["url"] = url
     if record.get("type"):
         merged["note_type"] = str(record["type"])
@@ -1187,25 +1285,39 @@ def normalize_creator_record(
     account_scope: str,
     existing: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()[:60]
+    plat_hint = _infer_platform(record.get("platform"), record.get("sec_uid") or record.get("user_id") or record.get("platform_uid"), record.get("url") or record.get("profile_url"))
+    uid_raw = str(
+        (record.get("sec_uid") if plat_hint == "douyin" else "")
+        or record.get("user_id")
+        or record.get("platform_uid")
+        or ""
+    ).strip()[:120]
     red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()[:60]
     name = " ".join(str(record.get("nickname") or record.get("name") or "").split()).strip()[:80]
-    if not name and (red_id or uid):
-        name = red_id or uid
+    if not name and (red_id or uid_raw):
+        name = red_id or uid_raw
     if not name:
-        raise ValueError("缺少博主昵称或 ID")
+        raise ValueError("缺少作者昵称或 ID")
 
+    plat, uid, probe_cid = _creator_probe_key(uid_raw, record.get("url") or record.get("profile_url") or "", platform=plat_hint)
     old = dict(existing or {})
     cid = str(old.get("id") or "").strip()
     if not cid:
-        cid = f"creator:{uid}" if uid else f"creator:{uuid.uuid4().hex[:12]}"
+        prefix = "dy_creator" if plat == "douyin" else "creator"
+        cid = probe_cid or (f"{prefix}:{uid}" if uid else f"{prefix}:{uuid.uuid4().hex[:12]}")
 
     profile_url = str(record.get("url") or record.get("profile_url") or "").strip()
     if not profile_url and uid:
-        profile_url = f"https://www.xiaohongshu.com/user/profile/{uid}"
-    pgy_url = str(record.get("pgy_url") or "").strip()
-    if not pgy_url and uid:
-        pgy_url = f"https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/{uid}"
+        profile_url = (
+            f"https://www.douyin.com/user/{uid}"
+            if plat == "douyin"
+            else f"https://www.xiaohongshu.com/user/profile/{uid}"
+        )
+    pgy_url = ""
+    if plat != "douyin":
+        pgy_url = str(record.get("pgy_url") or "").strip()
+        if not pgy_url and uid:
+            pgy_url = f"https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/{uid}"
     avatar = str(record.get("avatar") or record.get("cover_url") or "").strip()
 
     cap_ts = parse_int_metric(record.get("collected_at"))
@@ -1215,6 +1327,7 @@ def normalize_creator_record(
     doc.update(
         {
             "id": cid,
+            "platform": plat,
             "name": name,
             "account_scope": account_scope,
             "group": str(
@@ -1237,8 +1350,14 @@ def normalize_creator_record(
         doc["cover_url"] = avatar
     if pgy_url.startswith(("http://", "https://")):
         doc["pgy_url"] = pgy_url
+    elif plat == "douyin":
+        doc.pop("pgy_url", None)
     if uid:
         doc["platform_uid"] = uid
+    if plat == "douyin" and uid:
+        doc["sec_uid"] = uid
+    if record.get("douyin_uid"):
+        doc["douyin_uid"] = str(record.get("douyin_uid")).strip()[:60]
     if red_id:
         doc["xhs_id"] = red_id
 
@@ -1298,7 +1417,7 @@ def save_note_to_dir(
         creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
         # Pre-compute key to find existing
-        _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
+        _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "", platform=record.get("platform") or "")
 
         existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
         existing = cases[existing_idx] if existing_idx is not None else None
@@ -1368,18 +1487,24 @@ def save_creator_to_dir(
         cases = list(raw_cases) if isinstance(raw_cases, list) else []
         creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
-        uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()
+        plat, uid, probe_cid = _creator_probe_key(
+            record.get("sec_uid") or record.get("user_id") or record.get("platform_uid") or "",
+            record.get("url") or record.get("profile_url") or "",
+            platform=record.get("platform") or "",
+        )
         red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()
         profile_url = str(record.get("url") or record.get("profile_url") or "").strip()
         norm_name = clean_key(record.get("nickname") or record.get("name") or "")
 
         existing_idx = None
         for idx, cur in enumerate(creators):
+            cplat = _infer_platform(cur.get("platform"), cur.get("id"), cur.get("profile_url"))
             if (
-                (uid and (cur.get("platform_uid") == uid or cur.get("id") == f"creator:{uid}"))
-                or (red_id and cur.get("xhs_id") == red_id)
+                (probe_cid and cur.get("id") == probe_cid)
+                or (uid and cplat == plat and cur.get("platform_uid") == uid)
+                or (red_id and cplat == plat and cur.get("xhs_id") == red_id)
                 or (profile_url and cur.get("profile_url", "").split("?")[0] == profile_url.split("?")[0])
-                or (norm_name and clean_key(cur.get("name", "")) == norm_name)
+                or (norm_name and cplat == plat and clean_key(cur.get("name", "")) == norm_name)
             ):
                 existing_idx = idx
                 break
@@ -1425,44 +1550,49 @@ def parse_kv_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
     """Parse structured `字段名：值` text (copied from 社媒助手 or RedClipper) into record dicts."""
     if kind == "note":
         key_map = {
-            "笔记ID": "note_id", "笔记id": "note_id",
-            "笔记链接": "url", "笔记类型": "type", "笔记标题": "title",
-            "笔记内容": "content", "笔记话题": "tag_list",
+            "笔记ID": "note_id", "笔记id": "note_id", "作品ID": "note_id", "作品id": "note_id", "视频ID": "note_id", "视频id": "note_id",
+            "笔记链接": "url", "作品链接": "url", "视频链接": "url",
+            "笔记类型": "type", "作品类型": "type", "视频类型": "type",
+            "笔记标题": "title", "作品标题": "title",
+            "笔记内容": "content", "作品内容": "content", "视频描述": "content",
+            "笔记话题": "tag_list", "作品话题": "tag_list", "视频话题": "tag_list",
             "点赞量": "liked_count", "点赞数": "liked_count",
             "收藏量": "collected_count", "收藏数": "collected_count",
             "评论量": "comment_count", "评论数": "comment_count",
             "分享量": "share_count", "分享数": "share_count",
             "发布日期": "create_date", "发布时间": "published_at",
             "更新时间": "note_updated_at", "IP地址": "ip_location", "IP属地": "ip_location",
-            "博主ID": "user.user_id", "博主id": "user.user_id",
-            "博主链接": "user.url", "博主昵称": "user.nickname", "博主名称": "user.nickname",
-            "小红书号": "user.red_id", "粉丝数": "user.fans_count",
-            "获赞与收藏": "user.interaction_count", "博主简介": "user.desc",
-            "图片数量": "image_count", "笔记封面链接": "note_cover",
-            "笔记图片链接": "image_urls", "笔记视频时长": "duration",
-            "笔记视频链接": "video_play_url", "来源关键词": "search_keywords",
+            "博主ID": "user.user_id", "博主id": "user.user_id", "作者ID": "user.user_id", "达人UID": "user.user_id",
+            "博主链接": "user.url", "作者链接": "user.url", "达人链接": "user.url",
+            "博主昵称": "user.nickname", "博主名称": "user.nickname", "作者昵称": "user.nickname", "达人昵称": "user.nickname",
+            "小红书号": "user.red_id", "抖音号": "user.red_id", "粉丝数": "user.fans_count",
+            "获赞与收藏": "user.interaction_count", "获赞": "user.interaction_count", "博主简介": "user.desc", "作者简介": "user.desc",
+            "图片数量": "image_count", "笔记封面链接": "note_cover", "作品封面链接": "note_cover", "视频封面链接": "note_cover",
+            "笔记图片链接": "image_urls", "作品图片链接": "image_urls", "视频图片链接": "image_urls",
+            "笔记视频时长": "duration", "视频时长": "duration",
+            "笔记视频链接": "video_play_url", "视频文件链接": "video_play_url", "来源关键词": "search_keywords",
             "采集时间": "collected_at", "视频文稿": "video_transcript",
         }
-        start_keys = {"笔记ID", "笔记id", "笔记链接"}
+        start_keys = {"笔记ID", "笔记id", "笔记链接", "作品ID", "作品id", "作品链接", "视频ID", "视频id", "视频链接"}
     else:
         key_map = {
-            "博主ID": "user_id", "博主id": "user_id",
-            "博主链接": "url", "主页链接": "url",
+            "博主ID": "user_id", "博主id": "user_id", "作者sec_uid": "sec_uid", "达人加密UID": "sec_uid", "达人UID": "douyin_uid",
+            "博主链接": "url", "作者链接": "url", "达人链接": "url", "主页链接": "url",
             "博主蒲公英链接": "pgy_url", "蒲公英链接": "pgy_url",
-            "博主昵称": "nickname", "博主名称": "nickname", "昵称": "nickname",
-            "博主头像链接": "avatar", "头像链接": "avatar",
-            "小红书号": "red_id", "红薯号": "red_id",
+            "博主昵称": "nickname", "博主名称": "nickname", "作者昵称": "nickname", "达人昵称": "nickname", "昵称": "nickname",
+            "博主头像链接": "avatar", "作者头像链接": "avatar", "达人头像链接": "avatar", "头像链接": "avatar",
+            "小红书号": "red_id", "红薯号": "red_id", "抖音号": "red_id",
             "粉丝数": "fans_count", "粉丝": "fans_count",
-            "博主性别": "gender", "性别": "gender",
-            "博主简介": "desc", "简介": "desc",
-            "获赞与收藏": "interaction_count", "关注": "follows_count", "关注数": "follows_count",
+            "博主性别": "gender", "达人性别": "gender", "性别": "gender",
+            "博主简介": "desc", "作者简介": "desc", "达人简介": "desc", "简介": "desc",
+            "获赞与收藏": "interaction_count", "获赞": "interaction_count", "关注": "follows_count", "关注数": "follows_count",
             "IP地址": "ip_location", "IP属地": "ip_location",
             "职业标签": "profession_tag", "地区标签": "location_tag",
             "生日标签": "birthday_tag", "学校标签": "college_tag",
-            "笔记数": "note_count", "作品数": "note_count",
+            "笔记数": "note_count", "作品数": "note_count", "作品总数": "note_count",
             "来源关键词": "search_keywords", "采集时间": "collected_at",
         }
-        start_keys = {"博主ID", "博主id", "博主链接", "博主昵称", "博主名称"}
+        start_keys = {"博主ID", "博主id", "博主链接", "博主昵称", "博主名称", "作者sec_uid", "达人加密UID", "作者链接", "达人链接"}
 
     pat = re.compile(r"^\s*(" + "|".join(re.escape(k) for k in sorted(key_map.keys(), key=len, reverse=True)) + r")\s*[:：]\s*(.*)$")
     blocks: List[Dict[str, Any]] = []

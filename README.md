@@ -1,6 +1,8 @@
-# RedClipper · 轻量小红书采集扩展
+# ClipDock · 小红书/抖音采集助手
 
-在小红书网页端（`xiaohongshu.com` / `rednote.com`）一键复制笔记（20 字段）或博主（13 字段）。**不用选模式、不用装环境，加载即用**；需要存记录、导出表格、SQLite 或接 AI Agent 时再按需使用。数据全留本机，不上传第三方服务器。
+在小红书（`xiaohongshu.com` / `rednote.com`）与抖音（`douyin.com`）网页端一键复制作品（20 字段）或作者（13 字段）。**不用选模式、不用装环境，加载即用**；需要存记录、导出表格、SQLite 或接 AI Agent 时再按需使用。数据全留本机，不上传第三方服务器。
+
+> 原名 RedClipper（仓库名、CLI 命令 `redclipper`、本机桥接与扩展 ID 保持不变，老用户可平滑升级）。
 
 ## 一句话让 AI 帮你装
 
@@ -27,12 +29,12 @@
 
 ## 核心特性
 
-- **低风险克制采集**：笔记与博主严格解耦，不连带多发请求；自带 `3s` 冷却与 `403/406/429/461/471` 触发 `60s` 熔断。
-- **核心字段**：笔记 20 字段（ID、链接、类型、标题、正文、话题、赞/藏/评/转、发布/采集时间、博主ID/链接/昵称、图片数、封面、图片链接、时长、视频链接）；博主 13 字段（ID、链接、蒲公英链接、昵称、头像、小红书号、性别、IP、简介、粉丝、获赞与收藏、关注、采集时间）。
+- **低风险克制采集**：作品与作者严格解耦，不连带多发请求；自带 `3s` 冷却与风控触发 `60s` 熔断（小红书 `403/406/429/461/471`；抖音验证头 / 拦截码）。
+- **核心字段（共库统一槽位）**：作品 20 字段（ID、链接、类型、标题、正文、话题、赞/藏/评/转、发布/采集时间、作者ID/链接/昵称、图片数、封面、图片链接、时长、视频链接）；作者 13 字段（ID、链接、蒲公英链接〔仅小红书〕、昵称、头像、小红书号/抖音号、性别、IP、简介、粉丝、获赞与收藏/获赞、关注、采集时间）；以 `platform` 与主键前缀（`xhs:` / `dy:`、`creator:` / `dy_creator:`）隔离。
 - **轻量可选进阶**：设置页 `02` 提供「直接粘贴给 AI」/「连接本地库与 Agent」提示词与 `SKILL.md` 一键复制，并可展开配置保存目录、导出与自定义分组；`03` 支持从 GitHub Releases 校验 SHA-256 在线升级。
 
 ## 权限与隐私
 
-仅申请 `storage` / `activeTab` / `clipboardWrite` / `alarms` / `nativeMessaging`，域名白名单仅限 `xiaohongshu.com`、`rednote.com`、`api.github.com`、`github.com`。无 `<all_urls>`，无外部数据上报。
+仅申请 `storage` / `activeTab` / `clipboardWrite` / `alarms` / `nativeMessaging`，域名白名单仅限 `xiaohongshu.com`、`rednote.com`、`douyin.com`、`api.github.com`、`github.com`。无 `<all_urls>`，无外部数据上报。
 
 [MIT License](./LICENSE)

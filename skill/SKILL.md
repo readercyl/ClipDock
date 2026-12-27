@@ -1,11 +1,11 @@
 ---
 name: redclipper
-description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理小红书对标采集浏览器扩展：安装与配置扩展、切换保存目录（data_dir）与分库标签（scopes）、检索或导入导出笔记与博主数据、执行只读 SQL 查询，以及通过 GitHub Releases 在线升级。"
+description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理 ClipDock（原 RedClipper）小红书/抖音对标采集浏览器扩展：安装与配置扩展、切换保存目录（data_dir）与分库标签（scopes）、检索或导入导出作品与作者数据、执行只读 SQL 查询，以及通过 GitHub Releases 在线升级。"
 ---
 
-# RedClipper · 小红书对标采集 Agent Skill
+# ClipDock（原 RedClipper）· 小红书/抖音对标采集 Agent Skill
 
-当用户把 RedClipper 仓库交给你安装到浏览器，或需要让你读取、检索、SQL 分析本地采集的小红书笔记与博主数据时，按本技能执行。
+当用户把 ClipDock（仓库 `readercyl/RedClipper`）交给你安装到浏览器，或需要让你读取、检索、SQL 分析本地采集的小红书与抖音作品及作者数据时，按本技能执行。
 
 ## 一、帮用户首次安装到浏览器（macOS / Linux / Windows）
 

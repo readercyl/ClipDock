@@ -6,6 +6,7 @@ import type {
   DurationFormatMode,
   ExtensionPreferences,
   NumberFormatMode,
+  PlatformId,
   TagListMode,
   XhsBloggerRecord,
   XhsNoteRecord
@@ -49,6 +50,48 @@ export const BLOGGER_COLUMNS: ColumnDef<XhsBloggerRecord>[] = [
   { key: "follows_count", name: "关注", category: "数据与采集", defaultEnabled: true, kind: "number" },
   { key: "collected_at", name: "采集时间", category: "数据与采集", defaultEnabled: true, kind: "date" }
 ]
+
+const DOUYIN_NOTE_LABEL_MAP: Record<string, string> = {
+  note_id: "作品ID",
+  url: "作品链接",
+  type: "作品类型",
+  title: "作品标题",
+  content: "作品内容",
+  tag_list: "作品话题",
+  "user.user_id": "作者ID",
+  "user.url": "作者链接",
+  "user.nickname": "作者昵称",
+  note_cover: "作品封面链接",
+  image_urls: "作品图片链接",
+  duration: "视频时长",
+  video_play_url: "视频文件链接"
+}
+
+const DOUYIN_BLOGGER_LABEL_MAP: Record<string, string> = {
+  user_id: "作者sec_uid",
+  url: "作者链接",
+  nickname: "作者昵称",
+  avatar: "作者头像链接",
+  red_id: "抖音号",
+  gender: "性别",
+  ip_location: "IP属地",
+  desc: "作者简介",
+  interaction_count: "获赞"
+}
+
+export function getNoteColumns(platform?: PlatformId): ColumnDef<XhsNoteRecord>[] {
+  if (platform !== "douyin") return NOTE_COLUMNS
+  return NOTE_COLUMNS.map((col) =>
+    DOUYIN_NOTE_LABEL_MAP[col.key] ? { ...col, name: DOUYIN_NOTE_LABEL_MAP[col.key] } : col
+  )
+}
+
+export function getBloggerColumns(platform?: PlatformId): ColumnDef<XhsBloggerRecord>[] {
+  if (platform !== "douyin") return BLOGGER_COLUMNS
+  return BLOGGER_COLUMNS.filter((col) => col.key !== "pgy_url").map((col) =>
+    DOUYIN_BLOGGER_LABEL_MAP[col.key] ? { ...col, name: DOUYIN_BLOGGER_LABEL_MAP[col.key] } : col
+  )
+}
 
 export const DEFAULT_COPY_PREFS: CopyPreferences = {
   format: "default",

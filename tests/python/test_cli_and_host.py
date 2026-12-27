@@ -574,6 +574,117 @@ class TestRedClipperCli(unittest.TestCase):
             self.assertIn("Chrome", win_bases)
             self.assertIn("Microsoft Edge", win_bases)
 
+    def test_douyin_dual_platform_isolation_and_sqlite_migration(self):
+        import sqlite3
+        cfg = self.rc.load_config()
+        data_dir = self.root / "data_dy"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        cfg["data_dir"] = str(data_dir)
+        cfg["save_raw"] = False
+        db_path = data_dir / "redclipper.db"
+
+        # Seed a legacy SQLite DB without `platform` column to verify idempotent ALTER TABLE migration
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+                CREATE TABLE notes (
+                    id TEXT PRIMARY KEY, note_id TEXT, url TEXT, note_type TEXT, title TEXT, content TEXT,
+                    account_scope TEXT, author TEXT, author_uid TEXT, likes INTEGER, collects INTEGER,
+                    comments INTEGER, shares INTEGER, fans_count INTEGER, image_count INTEGER, duration_sec INTEGER,
+                    published_at TEXT, captured_at TEXT, updated_at TEXT, is_ad_sample INTEGER DEFAULT 0,
+                    brand_name TEXT, raw_json TEXT NOT NULL
+                );
+                CREATE TABLE creators (
+                    id TEXT PRIMARY KEY, platform_uid TEXT, profile_url TEXT, name TEXT, xhs_id TEXT,
+                    gender TEXT, ip_location TEXT, bio TEXT, account_scope TEXT, fans_count INTEGER,
+                    likes_saves_count INTEGER, following_count INTEGER, captured_at TEXT, updated_at TEXT,
+                    raw_json TEXT NOT NULL
+                );
+                """
+            )
+
+        dy_note = self.rc.save_note_to_dir(
+            cfg,
+            {
+                "platform": "douyin",
+                "note_id": "7456123456789012345",
+                "url": "https://www.douyin.com/video/7456123456789012345",
+                "type": "视频",
+                "title": "抖音测试作品",
+                "content": "完整抖音正文 #AI",
+                "liked_count": 321,
+                "collected_count": 55,
+                "comment_count": 12,
+                "share_count": 7,
+                "user.nickname": "同昵称作者",
+                "user.user_id": "MS4wLjABAAAAdy001",
+            },
+            scope_choice="默认分组",
+        )
+        self.assertEqual(dy_note["id"], "dy:7456123456789012345")
+
+        dy_creator = self.rc.save_creator_to_dir(
+            cfg,
+            {
+                "platform": "douyin",
+                "sec_uid": "MS4wLjABAAAAdy001",
+                "douyin_uid": "123456",
+                "url": "https://www.douyin.com/user/MS4wLjABAAAAdy001",
+                "nickname": "同昵称作者",
+                "red_id": "dy_acc_01",
+                "fans_count": 8800,
+                "interaction_count": 45000,
+                "note_count": 42,
+            },
+            scope_choice="默认分组",
+        )
+        self.assertEqual(dy_creator["id"], "dy_creator:MS4wLjABAAAAdy001")
+
+        # Same nickname on XHS must NOT collide with Douyin creator
+        xhs_creator = self.rc.save_creator_to_dir(
+            cfg,
+            {
+                "platform": "xiaohongshu",
+                "user_id": "5e539a000000000001008331",
+                "url": "https://www.xiaohongshu.com/user/profile/5e539a000000000001008331",
+                "nickname": "同昵称作者",
+                "red_id": "xhs_acc_01",
+            },
+            scope_choice="默认分组",
+        )
+        self.assertEqual(xhs_creator["id"], "creator:5e539a000000000001008331")
+        self.assertEqual(xhs_creator["action"], "added")
+
+        look_dy = self.rc.lookup_item(cfg, "note", "7456123456789012345", "https://www.douyin.com/video/7456123456789012345")
+        self.assertTrue(look_dy["exists"])
+        self.assertEqual(look_dy["id"], "dy:7456123456789012345")
+
+        look_dy_c = self.rc.lookup_item(cfg, "creator", "MS4wLjABAAAAdy001", "https://www.douyin.com/user/MS4wLjABAAAAdy001")
+        self.assertTrue(look_dy_c["exists"])
+        self.assertEqual(look_dy_c["id"], "dy_creator:MS4wLjABAAAAdy001")
+
+        # Confirm SQLite migration added `platform` column and indexed both platforms
+        q = self.rc.query_sqlite_readonly(cfg, "SELECT id, platform FROM notes WHERE platform = 'douyin'")
+        self.assertEqual(q["count"], 1)
+        self.assertEqual(q["rows"][0]["id"], "dy:7456123456789012345")
+
+        # Confirm Douyin KV parsing works
+        kv_notes = self.rc.parse_kv_blocks(
+            "作品ID：7456999999999999999\n作品链接：https://www.douyin.com/video/7456999999999999999\n作品标题：KV抖音\n作者昵称：李四\n点赞量：500\n",
+            "note",
+        )
+        self.assertEqual(len(kv_notes), 1)
+        self.assertEqual(kv_notes[0]["note_id"], "7456999999999999999")
+
+        kv_creators = self.rc.parse_kv_blocks(
+            "作者sec_uid：MS4wLjABAAAAkv01\n抖音号：kv_dy\n作者昵称：王五\n达人UID：9988\n获赞：12345\n",
+            "creator",
+        )
+        self.assertEqual(len(kv_creators), 1)
+        self.assertEqual(kv_creators[0]["sec_uid"], "MS4wLjABAAAAkv01")
+        self.assertEqual(kv_creators[0]["douyin_uid"], "9988")
+
 
 if __name__ == "__main__":
     unittest.main()
