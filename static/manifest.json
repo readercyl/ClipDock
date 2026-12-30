@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ClipDock · 小红书/抖音采集助手",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "在小红书与抖音页面一键复制作品与作者核心字段，支持按需暂存、本地 SQLite/JSON 存储、AI 提示词对接与 GitHub 在线更新。",
   "minimum_chrome_version": "116",
   "icons": {
