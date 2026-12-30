@@ -1,11 +1,12 @@
 import {
+  detectActiveDouyinFeedIdFromDom,
   extractDouyinBloggerRecord,
   extractDouyinNoteRecord,
   normalizeDouyinIdFromUrl
 } from "../shared/douyin-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
-const MAX_CACHED_AWEMES = 60
+const MAX_CACHED_AWEMES = 120
 const MAX_CACHED_USERS = 30
 const FALLBACK_COOLDOWN_MS = 3000
 const CIRCUIT_BREAK_MS = 60000
@@ -126,9 +127,40 @@ function ingestDouyinPayload(urlStr: string, payload: Record<string, unknown> | 
     return
   }
 
-  if (pathname === "/aweme/v1/web/aweme/post" || pathname === "/aweme/v1/web/aweme/post/") {
+  if (
+    pathname === "/aweme/v1/web/aweme/post" ||
+    pathname === "/aweme/v1/web/aweme/post/" ||
+    pathname === "/aweme/v1/web/tab/feed" ||
+    pathname === "/aweme/v1/web/tab/feed/" ||
+    pathname === "/aweme/v1/web/follow/feed" ||
+    pathname === "/aweme/v1/web/follow/feed/" ||
+    pathname === "/aweme/v1/web/familiar/feed" ||
+    pathname === "/aweme/v1/web/familiar/feed/" ||
+    pathname === "/aweme/v1/web/module/feed" ||
+    pathname === "/aweme/v1/web/module/feed/" ||
+    pathname === "/aweme/v1/web/aweme/related" ||
+    pathname === "/aweme/v1/web/aweme/related/" ||
+    pathname === "/aweme/v1/web/mix/aweme" ||
+    pathname === "/aweme/v1/web/mix/aweme/"
+  ) {
     const list = Array.isArray(payload.aweme_list) ? payload.aweme_list : []
     for (const item of list) ingestAweme(item)
+    const dataList = Array.isArray(payload.data) ? (payload.data as Array<Record<string, unknown>>) : []
+    for (const entry of dataList) {
+      if (!entry || typeof entry !== "object") continue
+      ingestAweme(entry.aweme || entry.aweme_info || (entry.aweme_id ? entry : null))
+    }
+    const cards = Array.isArray(payload.cards) ? (payload.cards as Array<Record<string, unknown>>) : []
+    for (const card of cards) {
+      if (!card || typeof card !== "object") continue
+      ingestAweme(card.aweme || card.aweme_info)
+    }
+    if (pathname.includes("/feed")) {
+      window.postMessage(
+        { channel: CHANNEL, direction: "to-isolated", event: "FEED_UPDATED", href: location.href },
+        location.origin
+      )
+    }
     return
   }
 
@@ -175,6 +207,12 @@ function isTargetDouyinUrl(rawUrl: string): boolean {
   return (
     rawUrl.includes("/aweme/v1/web/aweme/detail") ||
     rawUrl.includes("/aweme/v1/web/aweme/post") ||
+    rawUrl.includes("/aweme/v1/web/tab/feed") ||
+    rawUrl.includes("/aweme/v1/web/follow/feed") ||
+    rawUrl.includes("/aweme/v1/web/familiar/feed") ||
+    rawUrl.includes("/aweme/v1/web/module/feed") ||
+    rawUrl.includes("/aweme/v1/web/aweme/related") ||
+    rawUrl.includes("/aweme/v1/web/mix/aweme") ||
     rawUrl.includes("/aweme/v1/web/user/profile/other") ||
     rawUrl.includes("/aweme/v1/web/user/profile/self")
   )
@@ -443,11 +481,16 @@ async function resolveRawUser(
 }
 
 function scrapeFallbackAwemeFromDom(awemeId: string): Record<string, unknown> | null {
+  const activeFeed = document.querySelector('[data-e2e="feed-active-video"]')
   const desc = (
-    document.querySelector('[data-e2e="detail-video-info"] h1, [data-e2e="video-desc"]')?.textContent || ""
+    activeFeed?.querySelector('[data-e2e="video-desc"]')?.textContent ||
+    document.querySelector('[data-e2e="detail-video-info"] h1, [data-e2e="video-desc"]')?.textContent ||
+    ""
   ).trim()
   const nickname = (
-    document.querySelector('[data-e2e="detail-video-info"] [data-e2e="user-title"], [data-e2e="feed-active-video"] [data-e2e="video-author-name"]')?.textContent || ""
+    activeFeed?.querySelector('[data-e2e="video-author-name"], [data-e2e="feed-video-nickname"]')?.textContent ||
+    document.querySelector('[data-e2e="detail-video-info"] [data-e2e="user-title"]')?.textContent ||
+    ""
   ).trim()
   if (!desc && !nickname) return null
   return {
@@ -476,7 +519,9 @@ function resolveCurrentSecUid(infoId: string, isSelf?: boolean): string {
 
 async function handleBridgeCommand(action: string, payload: Record<string, unknown>): Promise<unknown> {
   if (action === "INSPECT_CURRENT_PAGE") {
-    const info = normalizeDouyinIdFromUrl(location.href)
+    const urlInfo = normalizeDouyinIdFromUrl(location.href)
+    const feedAwemeId = urlInfo.kind === "unknown" ? detectActiveDouyinFeedIdFromDom(document) : ""
+    const info = feedAwemeId ? { kind: "note" as const, id: feedAwemeId, isSelf: false } : urlInfo
     if (info.kind === "note") {
       const raw = (await resolveRawAweme(info.id, false)) || scrapeFallbackAwemeFromDom(info.id)
       if (!raw) {
@@ -563,7 +608,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
 
   if (action === "EXTRACT_NOTE") {
     const info = normalizeDouyinIdFromUrl(location.href)
-    const awemeId = String(payload.noteId || info.id || "").trim()
+    const awemeId = String(payload.noteId || info.id || detectActiveDouyinFeedIdFromDom(document) || "").trim()
     if (!awemeId || !/^\d+$/.test(awemeId)) {
       throw new Error("未识别到当前抖音作品 ID")
     }

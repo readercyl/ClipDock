@@ -15,6 +15,14 @@ export function iconChevronDown(size = 13): string {
   return `<svg width="${size}" height="${size}" ${BASE_SVG}><path d="m6 9 6 6 6-6"/></svg>`
 }
 
+export function iconChevronRight(size = 13): string {
+  return `<svg width="${size}" height="${size}" ${BASE_SVG}><path d="m9 18 6-6-6-6"/></svg>`
+}
+
+export function iconChevronLeft(size = 13): string {
+  return `<svg width="${size}" height="${size}" ${BASE_SVG}><path d="m15 18-6-6 6-6"/></svg>`
+}
+
 export function iconCheck(size = 14): string {
   return `<svg width="${size}" height="${size}" ${BASE_SVG}><path d="M20 6 9 17l-5-5"/></svg>`
 }

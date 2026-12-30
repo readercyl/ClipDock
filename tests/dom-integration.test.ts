@@ -166,8 +166,22 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(shadowStyle).toContain("top: 12px; right: 20px;")
     expect(shadowStyle).toContain("top: calc(100% + 6px); bottom: auto;")
     expect(shadowStyle).toContain("flex-wrap: nowrap;")
-    expect(shadowStyle).toContain("border-radius: 12px;")
-    expect(shadowStyle).not.toContain("border-radius: 999px;")
+    expect(shadowStyle).toContain("border-radius: 999px;")
+    expect(shadowStyle).toContain("#FF2442")
+    expect(shadowStyle).toContain("rgba(22,24,35,0.94)")
+
+    // Manual right-edge hide/expand toggle works without auto-hiding
+    const wrapEl = noteHost?.shadowRoot?.querySelector("#rc-wrap") as HTMLElement | null
+    const edgeBtn = noteHost?.shadowRoot?.querySelector("#rc-edge-btn") as HTMLButtonElement | null
+    const edgeTab = noteHost?.shadowRoot?.querySelector("#rc-edge-tab") as HTMLButtonElement | null
+    expect(wrapEl?.hidden).toBe(false)
+    expect(edgeTab?.hidden).toBe(true)
+    edgeBtn?.click()
+    expect(wrapEl?.hidden).toBe(true)
+    expect(edgeTab?.hidden).toBe(false)
+    edgeTab?.click()
+    expect(wrapEl?.hidden).toBe(false)
+    expect(edgeTab?.hidden).toBe(true)
 
     // Note page hides scope selector when only 1 default scope is active
     expect((noteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(false)

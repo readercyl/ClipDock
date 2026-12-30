@@ -1,15 +1,23 @@
+import { detectActiveDouyinFeedIdFromDom } from "../shared/douyin-extract"
 import { getBloggerColumns, getNoteColumns, formatRecordForCopy } from "../shared/fields"
 import {
   iconAlertCircle,
   iconBookmarkPlus,
   iconCheck,
   iconChevronDown,
+  iconChevronLeft,
+  iconChevronRight,
   iconCopy,
   iconLoader,
   iconSettings
 } from "../shared/icons"
 import type { BridgeResponse, ContentRequest, SaveClipResult } from "../shared/messages"
-import { normalizeTargetFromUrl, resolvePlatformLabel } from "../shared/platform"
+import {
+  detectPlatformFromUrl,
+  normalizeTargetFromUrl,
+  resolvePlatformLabel,
+  type PageTargetInfo
+} from "../shared/platform"
 import { loadPreferences } from "../shared/prefs"
 import type {
   AccountScopeChoice,
@@ -26,7 +34,10 @@ import type {
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 const HOST_ATTR = "data-redclipper-bar"
 const BAR_POS_STORAGE_PREFIX = "clipdock_bar_pos:"
+const BAR_EDGE_STORAGE_PREFIX = "clipdock_bar_edge:"
 let syncTimer: ReturnType<typeof setTimeout> | null = null
+let feedWatcherInstalled = false
+let lastFeedId = ""
 let lastUrl = location.href
 
 interface SavedBarPos {
@@ -34,8 +45,17 @@ interface SavedBarPos {
   top: number
 }
 
+interface SavedEdgeState {
+  hidden: boolean
+  top?: number
+}
+
 function posStorageKey(platform: PlatformId): string {
   return `${BAR_POS_STORAGE_PREFIX}${platform}`
+}
+
+function edgeStorageKey(platform: PlatformId): string {
+  return `${BAR_EDGE_STORAGE_PREFIX}${platform}`
 }
 
 async function loadSavedBarPos(platform: PlatformId): Promise<SavedBarPos | null> {
@@ -58,6 +78,49 @@ async function persistBarPos(platform: PlatformId, pos: SavedBarPos): Promise<vo
   } catch {
     // ignore storage write failures
   }
+}
+
+async function loadSavedEdgeState(platform: PlatformId): Promise<SavedEdgeState | null> {
+  try {
+    const key = edgeStorageKey(platform)
+    const res = await chrome.storage.local.get(key)
+    const val = res?.[key] as Partial<SavedEdgeState> | undefined
+    if (val && typeof val.hidden === "boolean") {
+      const top = typeof val.top === "number" && Number.isFinite(val.top) ? val.top : undefined
+      return { hidden: val.hidden, ...(top !== undefined ? { top } : {}) }
+    }
+  } catch {
+    // ignore storage read failures
+  }
+  return null
+}
+
+async function persistEdgeState(platform: PlatformId, state: SavedEdgeState): Promise<void> {
+  try {
+    const payload: SavedEdgeState = { hidden: state.hidden }
+    if (typeof state.top === "number" && Number.isFinite(state.top)) {
+      payload.top = Math.round(state.top)
+    }
+    await chrome.storage.local.set({ [edgeStorageKey(platform)]: payload })
+  } catch {
+    // ignore storage write failures
+  }
+}
+
+function clampEdgeTop(top: number, height = 36): number {
+  const maxTop = Math.max(12, window.innerHeight - height - 12)
+  return Math.min(Math.max(12, top), maxTop)
+}
+
+function resolveCurrentTarget(): PageTargetInfo & { fromFeed?: boolean } {
+  const info = normalizeTargetFromUrl(location.href)
+  if (info.platform === "douyin" && info.kind === "unknown") {
+    const feedId = detectActiveDouyinFeedIdFromDom(document)
+    if (feedId) {
+      return { platform: "douyin", kind: "note", id: feedId, fromFeed: true }
+    }
+  }
+  return info
 }
 
 function clampBarPos(el: HTMLElement, left: number, top: number): SavedBarPos {
@@ -87,6 +150,10 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (msg.event === "URL_CHANGE") {
     lastUrl = location.href
     scheduleSync(true)
+    return
+  }
+  if (msg.event === "FEED_UPDATED") {
+    scheduleSync(false)
     return
   }
   const requestId = String(msg.requestId || "")
@@ -142,8 +209,8 @@ async function copyTextToClipboard(text: string): Promise<void> {
   if (!ok) throw new Error("写入剪贴板失败，请检查页面焦点")
 }
 
-async function collectCurrentNote(): Promise<XhsNoteRecord> {
-  return callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", {})
+async function collectCurrentNote(noteId?: string): Promise<XhsNoteRecord> {
+  return callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", noteId ? { noteId } : {})
 }
 
 async function collectCurrentCreator(): Promise<XhsBloggerRecord> {
@@ -155,12 +222,12 @@ async function executeSaveAction(params: {
   isAdSample?: boolean
   brandName?: string
 }): Promise<SaveClipResult> {
-  const info = normalizeTargetFromUrl(location.href)
+  const info = resolveCurrentTarget()
   const prefs = await loadPreferences()
   const scope = params.scope || prefs.defaultScope || "auto"
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote()
+    const record = await collectCurrentNote(info.id)
     if (info.platform && !record.platform) record.platform = info.platform
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_NOTE",
@@ -196,14 +263,14 @@ async function executeCopyAction(params: {
   format?: CopyFormat
   fieldKey?: string
 }): Promise<{ kind: "note" | "creator"; label: string }> {
-  const info = normalizeTargetFromUrl(location.href)
+  const info = resolveCurrentTarget()
   const platform: PlatformId = info.platform || "xiaohongshu"
   const prefs = await loadPreferences()
   const noteCols = getNoteColumns(platform)
   const bloggerCols = getBloggerColumns(platform)
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote()
+    const record = await collectCurrentNote(info.id)
     if (params.fieldKey) {
       const col = noteCols.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
@@ -260,69 +327,72 @@ async function executeCopyAction(params: {
 const SHADOW_CSS = `
   :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
   [hidden] { display: none !important; }
-  .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 12px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
-  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(23,24,28,0.11), 0 1px 3px rgba(23,24,28,0.05); }
+  .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px 4px 8px; border-radius: 999px; background: rgba(22,24,35,0.94); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 10px 28px rgba(0,0,0,0.34), 0 2px 6px rgba(0,0,0,0.20); color: #F5F5F7; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
+  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); }
   .rc-wrap.floating.has-pos { right: auto; bottom: auto; }
-  .rc-wrap.dragging, .rc-dock.dragging { user-select: none; cursor: grabbing !important; }
-  .rc-grip { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 22px; margin-left: -2px; color: #9CA3AF; cursor: grab; flex-shrink: 0; touch-action: none; border-radius: 4px; }
-  .rc-grip:hover { color: #4B5563; background: rgba(23,24,28,0.05); }
+  .rc-wrap.dragging, .rc-dock.dragging, .rc-edge-tab.dragging { user-select: none; cursor: grabbing !important; }
+  .rc-grip { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 22px; margin-left: 0; color: rgba(255,255,255,0.42); cursor: grab; flex-shrink: 0; touch-action: none; border-radius: 999px; }
+  .rc-grip:hover { color: #FFFFFF; background: rgba(255,255,255,0.10); }
   .rc-grip:active { cursor: grabbing; }
-  .rc-wrap.collapsed { padding: 6px 10px; border-radius: 10px; cursor: pointer; }
-  .rc-wrap.collapsed:hover { border-color: rgba(23,24,28,0.22); }
-  .rc-wrap:not(.collapsed) .rc-title { display: none; }
-  .rc-wrap.collapsed .rc-scope-wrap, .rc-wrap.collapsed .rc-actions, .rc-wrap.collapsed .rc-status { display: none !important; }
+  .rc-edge-tab { position: fixed; right: 0; top: 72px; z-index: 2147483640; display: inline-flex; align-items: center; gap: 3px; height: 34px; padding: 0 6px 0 9px; border-radius: 999px 0 0 999px; border: 1px solid rgba(255,255,255,0.14); border-right: 0; background: rgba(22,24,35,0.94); backdrop-filter: blur(12px); color: #F5F5F7; box-shadow: -4px 8px 22px rgba(0,0,0,0.32); cursor: pointer; touch-action: none; font-family: inherit; transition: padding-right 0.15s ease, border-color 0.15s ease, background 0.15s ease; }
+  .rc-edge-tab:hover { padding-right: 10px; background: #1E202E; border-color: rgba(255,36,66,0.62); }
+  .rc-edge-tab:active { cursor: grabbing; }
   .rc-dock { position: fixed; top: 12px; right: 20px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
   .rc-dock.has-pos { right: auto; bottom: auto; align-items: flex-start; }
   .rc-dock.has-pos.align-right { align-items: flex-end; }
-  .rc-dock-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); color: #17181C; border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); font-size: 11px; cursor: grab; touch-action: none; transition: border-color 0.15s, box-shadow 0.15s; }
+  .rc-dock-bar { pointer-events: auto; display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px 3px 10px; border-radius: 999px; background: rgba(22,24,35,0.94); backdrop-filter: blur(12px); color: #F5F5F7; border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 10px 28px rgba(0,0,0,0.32), 0 2px 6px rgba(0,0,0,0.18); transition: border-color 0.15s, box-shadow 0.15s; }
+  .rc-dock-bar:hover { border-color: rgba(255,36,66,0.45); box-shadow: 0 12px 30px rgba(0,0,0,0.38); }
+  .rc-dock-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 0; border: 0; border-radius: 999px; background: transparent; color: #F5F5F7; font-size: 11px; font-family: inherit; cursor: grab; touch-action: none; white-space: nowrap; }
   .rc-dock-pill:active { cursor: grabbing; }
-  .rc-dock-pill:hover { border-color: rgba(23,24,28,0.22); box-shadow: 0 8px 24px rgba(23,24,28,0.14); }
-  .rc-dock-brand { font-weight: 700; color: #17181C; }
-  .rc-dock-sub { font-size: 11px; color: #666A73; }
-  .rc-dock-sub.ok { color: #15803D; font-weight: 500; }
-  .rc-dock-card { pointer-events: auto; width: 268px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); border-radius: 12px; box-shadow: 0 10px 28px rgba(23,24,28,0.14), 0 2px 6px rgba(23,24,28,0.06); padding: 10px 11px; color: #17181C; font-size: 12px; display: none; }
+  .rc-dock-sep { width: 1px; height: 14px; background: rgba(255,255,255,0.14); flex-shrink: 0; margin: 0 1px; }
+  .rc-edge-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 999px; border: 0; background: transparent; color: rgba(255,255,255,0.82); cursor: pointer; flex-shrink: 0; padding: 0; transition: background 0.15s, color 0.15s; }
+  .rc-edge-btn:hover { background: rgba(255,255,255,0.12); color: #FFFFFF; }
+  .rc-dock-brand { font-weight: 700; color: #FFFFFF; letter-spacing: 0.01em; }
+  .rc-dock-sub { font-size: 11px; color: #A3A8B8; }
+  .rc-dock-sub.ok { color: #4ADE80; font-weight: 500; }
+  .rc-dock-card { pointer-events: auto; width: 274px; background: rgba(22,24,35,0.97); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; box-shadow: 0 14px 36px rgba(0,0,0,0.42), 0 2px 8px rgba(0,0,0,0.24); padding: 12px 13px; color: #F5F5F7; font-size: 12px; display: none; }
   .rc-dock-card.open { display: block; }
-  .rc-dock-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; font-weight: 600; }
-  .rc-dock-hint { margin: 0 0 8px; font-size: 11px; color: #666A73; line-height: 1.45; }
-  .rc-dock-recent { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; max-height: 138px; overflow-y: auto; }
-  .rc-dock-item { padding: 6px 8px; border-radius: 8px; background: #F7F6F2; border: 1px solid rgba(23,24,28,0.06); font-size: 11px; color: #17181C; text-decoration: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background 0.15s; }
-  .rc-dock-item:hover { background: #EFECE6; }
+  .rc-dock-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-weight: 600; color: #FFFFFF; }
+  .rc-dock-hint { margin: 0 0 9px; font-size: 11px; color: #A3A8B8; line-height: 1.5; }
+  .rc-dock-recent { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; max-height: 142px; overflow-y: auto; }
+  .rc-dock-item { padding: 6px 10px; border-radius: 999px; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.08); font-size: 11px; color: #F5F5F7; text-decoration: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background 0.15s, border-color 0.15s; }
+  .rc-dock-item:hover { background: rgba(255,36,66,0.16); border-color: rgba(255,36,66,0.35); }
   .rc-dock-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .rc-dock-foot .rc-btn { height: 26px; padding: 0 10px; border-radius: 7px; }
-  .rc-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }
-  .rc-dot { width: 7px; height: 7px; border-radius: 2.5px; background: #E8354D; flex-shrink: 0; }
-  .rc-title { font-weight: 600; font-size: 11px; color: #17181C; white-space: nowrap; }
-  .rc-lib { font-size: 11px; padding: 2px 6px; border-radius: 6px; font-weight: 500; white-space: nowrap; line-height: 1.25; }
-  .rc-lib.in { background: rgba(21,128,61,0.12); color: #15803D; }
-  .rc-lib.out { background: #F4F3EF; color: #666A73; }
+  .rc-dock-foot .rc-btn { height: 26px; padding: 0 12px; border-radius: 999px; }
+  .rc-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
+  .rc-dot { width: 7px; height: 7px; border-radius: 999px; background: #FF2442; box-shadow: 0 0 0 2px rgba(255,36,66,0.24); flex-shrink: 0; }
+  .rc-lib { font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 500; white-space: nowrap; line-height: 1.2; }
+  .rc-lib.in { background: rgba(34,197,94,0.18); color: #4ADE80; }
+  .rc-lib.out { background: rgba(255,255,255,0.10); color: #C7CBD6; }
   .rc-scope-wrap { position: relative; display: inline-flex; }
-  .rc-scope-btn { border: 1px solid rgba(23,24,28,0.08); background: #F7F6F2; color: #17181C; font-size: 11px; height: 24px; padding: 0 7px; border-radius: 7px; cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
-  .rc-scope-btn:hover { background: #EFECE6; }
-  .rc-scope-menu { left: 0; right: auto; min-width: 112px; }
-  .rc-scope-menu button.active { background: rgba(232,53,77,0.08); color: #E8354D; font-weight: 600; }
+  .rc-scope-btn { border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.08); color: #F5F5F7; font-size: 11px; height: 26px; padding: 0 9px; border-radius: 999px; cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
+  .rc-scope-btn:hover { background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.22); }
+  .rc-scope-menu { left: 0; right: auto; min-width: 116px; }
+  .rc-scope-menu button.active { background: rgba(255,36,66,0.20); color: #FF6B81; font-weight: 600; }
   .rc-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
-  .rc-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 11px; font-weight: 500; cursor: pointer; border: 1px solid rgba(23,24,28,0.12); background: #ffffff; color: #17181C; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap; box-sizing: border-box; }
-  .rc-btn:hover { background: #F7F6F2; }
-  .rc-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-  .rc-btn-primary { background: #E8354D; border-color: #E8354D; color: #ffffff; }
-  .rc-btn-primary:hover { background: #D42941; border-color: #D42941; }
+  .rc-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 11px; border-radius: 999px; font-size: 11px; font-weight: 500; cursor: pointer; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.08); color: #F5F5F7; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap; box-sizing: border-box; font-family: inherit; }
+  .rc-btn:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.24); }
+  .rc-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .rc-btn-primary { background: #FF2442; border-color: #FF2442; color: #FFFFFF; }
+  .rc-btn-primary:hover { background: #E01B37; border-color: #E01B37; }
   .rc-btn-primary.rc-split-arrow { border-left: 1px solid rgba(255,255,255,0.28); }
-  .rc-btn-primary.rc-split-arrow:hover { border-left-color: rgba(255,255,255,0.34); }
+  .rc-btn-primary.rc-split-arrow:hover { border-left-color: rgba(255,255,255,0.38); }
   .rc-split { position: relative; display: inline-flex; }
-  .rc-split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-  .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 5px; }
-  .rc-icon-btn { width: 24px; padding: 0; justify-content: center; color: #666A73; }
-  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 168px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); border-radius: 10px; box-shadow: 0 10px 26px rgba(23,24,28,0.14); padding: 4px; z-index: 2147483645; display: none; }
+  .rc-split-main { border-radius: 999px 0 0 999px; padding: 0 9px 0 11px; }
+  .rc-split-arrow { border-radius: 0 999px 999px 0; border-left: 1px solid rgba(255,255,255,0.16); padding: 0 7px 0 5px; }
+  .rc-icon-btn { width: 26px; padding: 0; justify-content: center; color: rgba(255,255,255,0.82); border-radius: 999px; }
+  .rc-icon-btn:hover { color: #FFFFFF; }
+  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 172px; background: rgba(22,24,35,0.97); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; box-shadow: 0 14px 32px rgba(0,0,0,0.40); padding: 5px; z-index: 2147483645; display: none; }
   .rc-wrap.flip-up .rc-menu, .rc-wrap.flip-up .rc-status { top: auto; bottom: calc(100% + 6px); }
   .rc-wrap.align-left .rc-menu, .rc-wrap.align-left .rc-status { right: auto; left: 0; }
   .rc-menu.open { display: block; }
-  .rc-menu-group { font-size: 10px; color: #8A8F99; padding: 5px 8px 3px; }
-  .rc-menu button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #17181C; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
-  .rc-menu button:hover { background: #F7F6F2; }
-  .rc-status { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 32px)); display: none; align-items: center; gap: 5px; font-size: 11px; padding: 5px 10px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 18px rgba(23,24,28,0.10); z-index: 2147483644; }
+  .rc-menu-group { font-size: 10px; color: #8C92A4; padding: 5px 10px 3px; }
+  .rc-menu button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 10px; border-radius: 999px; font-size: 12px; color: #F5F5F7; cursor: pointer; display: flex; align-items: center; justify-content: space-between; font-family: inherit; }
+  .rc-menu button:hover { background: rgba(255,255,255,0.10); }
+  .rc-status { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 32px)); display: none; align-items: center; gap: 5px; font-size: 11px; padding: 5px 12px; border-radius: 999px; background: rgba(22,24,35,0.96); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 22px rgba(0,0,0,0.34); z-index: 2147483644; color: #F5F5F7; }
   .rc-status.show { display: flex; }
-  .rc-status.ok { color: #15803D; }
-  .rc-status.err { color: #B91C1C; }
+  .rc-status.ok { color: #4ADE80; border-color: rgba(74,222,128,0.28); }
+  .rc-status.err { color: #FF6B81; border-color: rgba(255,36,66,0.42); }
   .rc-spin { animation: rcSpin 0.8s linear infinite; }
   @keyframes rcSpin { to { transform: rotate(360deg); } }
 `
@@ -364,9 +434,15 @@ class ActionBarManager {
   private existsInLib = false
   private dockOpen = false
   private busy = false
+  private edgeHidden = false
+  private edgeTop: number | null = null
+  private edgeStateByPlatform = new Map<PlatformId, SavedEdgeState>()
+  private savedPosByPlatform = new Map<PlatformId, SavedBarPos>()
   private outsideAbort: AbortController | null = null
   private dragAbort: AbortController | null = null
+  private edgeDragAbort: AbortController | null = null
   private justDragged = false
+  private edgeJustDragged = false
   private statusTimer: ReturnType<typeof setTimeout> | null = null
   private bridgeMetaLoadedAt = 0
   private lastRefreshAt = 0
@@ -386,7 +462,7 @@ class ActionBarManager {
   }
 
   public sync(): void {
-    const info = normalizeTargetFromUrl(location.href)
+    const info = resolveCurrentTarget()
     if (info.platform) this.lastPlatform = info.platform
     if (info.kind === "unknown") {
       if (!document.body) return
@@ -616,11 +692,15 @@ class ActionBarManager {
       this.applySurfaceLayout()
       if (!this.isLibraryActive) return
 
+      const lookupUrl =
+        this.lastPlatform === "douyin" && kind === "note"
+          ? `https://www.douyin.com/video/${itemId}`
+          : location.href
       const lookupRes = (await chrome.runtime.sendMessage({
         type: "LOOKUP_ITEM",
         kind,
         id: itemId,
-        url: location.href
+        url: lookupUrl
       })) as BridgeResponse<LookupItemResult>
       if (this.currentKey !== keySnapshot || !this.shadow) return
       if (lookupRes?.ok && lookupRes.data) {
@@ -795,9 +875,14 @@ class ActionBarManager {
     this.dragAbort = controller
     const { signal } = controller
     const platform = this.lastPlatform
+    const cachedPos = this.savedPosByPlatform.get(platform)
+    if (cachedPos) {
+      this.applySavedPosition(container, cachedPos, isDock)
+    }
 
     void loadSavedBarPos(platform).then((saved) => {
       if (signal.aborted || !container.isConnected || !saved) return
+      this.savedPosByPlatform.set(platform, saved)
       this.applySavedPosition(container, saved, isDock)
     })
 
@@ -863,6 +948,7 @@ class ActionBarManager {
         }, 120)
         const rect = container.getBoundingClientRect()
         const clamped = this.applySavedPosition(container, { left: rect.left, top: rect.top }, isDock)
+        this.savedPosByPlatform.set(platform, clamped)
         void persistBarPos(platform, clamped)
       }
     }
@@ -881,6 +967,161 @@ class ActionBarManager {
     )
   }
 
+  private applyEdgeVisibility(mainEl: HTMLElement | null, edgeTab: HTMLElement | null): void {
+    if (mainEl) mainEl.hidden = this.edgeHidden
+    if (edgeTab) {
+      edgeTab.hidden = !this.edgeHidden
+      if (this.edgeTop !== null) {
+        edgeTab.style.top = `${Math.round(clampEdgeTop(this.edgeTop))}px`
+      }
+    }
+  }
+
+  private bindEdgeControls(mainEl: HTMLElement | null, hideBtn: HTMLElement | null, edgeTab: HTMLElement | null): void {
+    this.edgeDragAbort?.abort()
+    const controller = new AbortController()
+    this.edgeDragAbort = controller
+    const { signal } = controller
+    const platform = this.lastPlatform
+
+    const cached = this.edgeStateByPlatform.get(platform)
+    if (cached) {
+      this.edgeHidden = cached.hidden
+      this.edgeTop = typeof cached.top === "number" ? cached.top : this.edgeTop
+    }
+    this.applyEdgeVisibility(mainEl, edgeTab)
+
+    void loadSavedEdgeState(platform).then((saved) => {
+      if (signal.aborted || !edgeTab?.isConnected) return
+      if (!saved) return
+      this.edgeStateByPlatform.set(platform, saved)
+      this.edgeHidden = saved.hidden
+      if (typeof saved.top === "number") this.edgeTop = saved.top
+      this.applyEdgeVisibility(mainEl, edgeTab)
+    })
+
+    hideBtn?.addEventListener(
+      "click",
+      (e) => {
+        e.stopPropagation()
+        this.closeDockCard()
+        this.shadow?.querySelector("#rc-menu")?.classList.remove("open")
+        this.shadow?.querySelector("#rc-scope-menu")?.classList.remove("open")
+        if (mainEl && !mainEl.hidden) {
+          const rect = mainEl.getBoundingClientRect()
+          if (rect.top > 0 || rect.height > 0) {
+            this.edgeTop = clampEdgeTop(rect.top)
+          }
+        }
+        this.edgeHidden = true
+        const next: SavedEdgeState = {
+          hidden: true,
+          ...(this.edgeTop !== null ? { top: this.edgeTop } : {})
+        }
+        this.edgeStateByPlatform.set(platform, next)
+        this.applyEdgeVisibility(mainEl, edgeTab)
+        void persistEdgeState(platform, next)
+      },
+      { signal }
+    )
+
+    if (!edgeTab) return
+
+    let dragging = false
+    let moved = false
+    let pointerId: number | null = null
+    let startY = 0
+    let origTop = 0
+
+    edgeTab.addEventListener(
+      "pointerdown",
+      (e: PointerEvent) => {
+        if (e.button !== 0) return
+        dragging = true
+        moved = false
+        pointerId = e.pointerId
+        startY = e.clientY
+        const rect = edgeTab.getBoundingClientRect()
+        origTop = rect.top || this.edgeTop || 72
+        try {
+          edgeTab.setPointerCapture(e.pointerId)
+        } catch {
+          // ignore
+        }
+      },
+      { signal }
+    )
+
+    edgeTab.addEventListener(
+      "pointermove",
+      (e: PointerEvent) => {
+        if (!dragging || e.pointerId !== pointerId) return
+        const dy = e.clientY - startY
+        if (!moved && Math.abs(dy) < 5) return
+        moved = true
+        edgeTab.classList.add("dragging")
+        const nextTop = clampEdgeTop(origTop + dy)
+        this.edgeTop = nextTop
+        edgeTab.style.top = `${Math.round(nextTop)}px`
+      },
+      { signal }
+    )
+
+    const finishEdgeDrag = (e: PointerEvent) => {
+      if (!dragging || e.pointerId !== pointerId) return
+      dragging = false
+      pointerId = null
+      edgeTab.classList.remove("dragging")
+      try {
+        edgeTab.releasePointerCapture(e.pointerId)
+      } catch {
+        // ignore
+      }
+      if (moved) {
+        this.edgeJustDragged = true
+        setTimeout(() => {
+          this.edgeJustDragged = false
+        }, 120)
+        const next: SavedEdgeState = {
+          hidden: this.edgeHidden,
+          ...(this.edgeTop !== null ? { top: this.edgeTop } : {})
+        }
+        this.edgeStateByPlatform.set(platform, next)
+        void persistEdgeState(platform, next)
+      }
+    }
+
+    edgeTab.addEventListener("pointerup", finishEdgeDrag, { signal })
+    edgeTab.addEventListener("pointercancel", finishEdgeDrag, { signal })
+
+    edgeTab.addEventListener(
+      "click",
+      (e) => {
+        e.stopPropagation()
+        if (this.edgeJustDragged) return
+        this.edgeHidden = false
+        const next: SavedEdgeState = {
+          hidden: false,
+          ...(this.edgeTop !== null ? { top: this.edgeTop } : {})
+        }
+        this.edgeStateByPlatform.set(platform, next)
+        this.applyEdgeVisibility(mainEl, edgeTab)
+        void persistEdgeState(platform, next)
+      },
+      { signal }
+    )
+
+    window.addEventListener(
+      "resize",
+      () => {
+        if (!edgeTab.isConnected || this.edgeTop === null) return
+        this.edgeTop = clampEdgeTop(this.edgeTop)
+        edgeTab.style.top = `${Math.round(this.edgeTop)}px`
+      },
+      { passive: true, signal }
+    )
+  }
+
   private mountDock(): void {
     const host = document.createElement("div")
     host.setAttribute(HOST_ATTR, "dock")
@@ -892,11 +1133,17 @@ class ActionBarManager {
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
       <div class="rc-dock" id="rc-dock">
-        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 ClipDock（按住拖动位置）">
-          <span class="rc-dot"></span>
-          <span class="rc-dock-brand">ClipDock</span>
-          <span class="rc-dock-sub" id="rc-dock-sub" hidden></span>
-        </button>
+        <div class="rc-dock-bar">
+          <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 ClipDock（按住拖动位置）">
+            <span class="rc-dot"></span>
+            <span class="rc-dock-brand">ClipDock</span>
+            <span class="rc-dock-sub" id="rc-dock-sub" hidden></span>
+          </button>
+          <span class="rc-dock-sep" aria-hidden="true"></span>
+          <button type="button" class="rc-edge-btn" id="rc-edge-btn" title="收起到右侧边缘" aria-label="收起到右侧边缘">
+            ${iconChevronRight(12)}
+          </button>
+        </div>
         <div class="rc-dock-card" id="rc-dock-card">
           <div class="rc-dock-head">
             <span>ClipDock</span>
@@ -910,14 +1157,21 @@ class ActionBarManager {
           </div>
         </div>
       </div>
+      <button type="button" class="rc-edge-tab" id="rc-edge-tab" title="展开 ClipDock（可上下拖动）" aria-label="展开 ClipDock" hidden>
+        <span class="rc-dot"></span>
+        ${iconChevronLeft(13)}
+      </button>
     `
     document.body.appendChild(host)
     const dock = shadow.querySelector("#rc-dock") as HTMLElement | null
     const pill = shadow.querySelector("#rc-dock-pill") as HTMLElement | null
     const card = shadow.querySelector("#rc-dock-card") as HTMLElement | null
+    const hideBtn = shadow.querySelector("#rc-edge-btn") as HTMLElement | null
+    const edgeTab = shadow.querySelector("#rc-edge-tab") as HTMLElement | null
     if (dock && pill) {
       this.attachDraggable(dock, pill, true)
     }
+    this.bindEdgeControls(dock, hideBtn, edgeTab)
     pill?.addEventListener("click", (e) => {
       e.stopPropagation()
       if (this.justDragged) return
@@ -958,6 +1212,8 @@ class ActionBarManager {
     this.outsideAbort = null
     this.dragAbort?.abort()
     this.dragAbort = null
+    this.edgeDragAbort?.abort()
+    this.edgeDragAbort = null
     if (this.statusTimer) {
       clearTimeout(this.statusTimer)
       this.statusTimer = null
@@ -1036,7 +1292,6 @@ class ActionBarManager {
             </svg>
           </span>
           <span class="rc-dot"></span>
-          <span class="rc-title">${badgeLabel}</span>
           <span class="rc-lib" id="rc-lib-badge" hidden></span>
           <div class="rc-scope-wrap" hidden>
             <button type="button" class="rc-scope-btn" id="rc-scope-btn" title="选择归属分组" aria-label="归属分组">
@@ -1072,20 +1327,27 @@ class ActionBarManager {
           <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 ClipDock 设置" aria-label="设置">
             ${iconSettings(12)}
           </button>
-          <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起为迷你卡片" aria-label="收起">
-            −
+          <button type="button" class="rc-btn rc-icon-btn" id="rc-edge-btn" title="收起到右侧边缘" aria-label="收起到右侧边缘">
+            ${iconChevronRight(12)}
           </button>
         </div>
         <div class="rc-status" id="rc-status" role="status"></div>
       </div>
+      <button type="button" class="rc-edge-tab" id="rc-edge-tab" title="展开 ClipDock（可上下拖动）" aria-label="展开 ClipDock" hidden>
+        <span class="rc-dot"></span>
+        ${iconChevronLeft(13)}
+      </button>
     `
 
     document.body.appendChild(host)
 
     const wrapEl = shadow.querySelector("#rc-wrap") as HTMLElement | null
+    const hideBtn = shadow.querySelector("#rc-edge-btn") as HTMLElement | null
+    const edgeTab = shadow.querySelector("#rc-edge-tab") as HTMLElement | null
     if (anchor.mode === "floating" && wrapEl) {
       this.attachDraggable(wrapEl, wrapEl, false)
     }
+    this.bindEdgeControls(wrapEl, hideBtn, edgeTab)
 
     this.renderScopeButtons()
     this.applySurfaceLayout()
@@ -1160,20 +1422,6 @@ class ActionBarManager {
     this.shadow.querySelector("#rc-opt-btn")?.addEventListener("click", (e) => {
       e.stopPropagation()
       void chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" })
-    })
-
-    const wrap = this.shadow.querySelector(".rc-wrap") as HTMLElement | null
-    this.shadow.querySelector("#rc-min-btn")?.addEventListener("click", (e) => {
-      e.stopPropagation()
-      menu?.classList.remove("open")
-      scopeMenu?.classList.remove("open")
-      wrap?.classList.add("collapsed")
-    })
-    wrap?.addEventListener("click", () => {
-      if (this.justDragged) return
-      if (wrap.classList.contains("collapsed")) {
-        wrap.classList.remove("collapsed")
-      }
     })
 
     this.shadow.querySelector("#rc-save-btn")?.addEventListener("click", async (e) => {
@@ -1267,14 +1515,55 @@ function scheduleSync(immediate = false): void {
   }, 150)
 }
 
+function bindDouyinFeedWatcher(): void {
+  if (feedWatcherInstalled || detectPlatformFromUrl(location.href) !== "douyin") return
+  if (!document.body) return
+  feedWatcherInstalled = true
+  let feedTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleCheck = (delay = 180) => {
+    if (feedTimer) clearTimeout(feedTimer)
+    feedTimer = setTimeout(() => {
+      feedTimer = null
+      if (document.visibilityState !== "visible") return
+      const nextId = detectActiveDouyinFeedIdFromDom(document)
+      if (nextId !== lastFeedId) {
+        lastFeedId = nextId
+        barManager.sync()
+      }
+    }, delay)
+  }
+
+  const mo = new MutationObserver(() => scheduleCheck(180))
+  mo.observe(document.body, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-e2e", "data-e2e-vid"]
+  })
+  window.addEventListener("wheel", () => {
+    scheduleCheck(220)
+    setTimeout(() => scheduleCheck(0), 650)
+  }, { passive: true })
+  window.addEventListener("keyup", (e) => {
+    if (["ArrowDown", "ArrowUp", "j", "k", "J", "K"].includes(e.key)) {
+      scheduleCheck(200)
+      setTimeout(() => scheduleCheck(0), 600)
+    }
+  }, { passive: true })
+  // Catch initial player mount after document_idle when feed data arrives asynchronously
+  setTimeout(() => scheduleCheck(0), 600)
+  setTimeout(() => scheduleCheck(0), 1800)
+}
+
 function ensureBodyReadyAndSync(): void {
   if (document.body) {
+    bindDouyinFeedWatcher()
     barManager.sync()
     return
   }
   const bodyObserver = new MutationObserver(() => {
     if (document.body) {
       bodyObserver.disconnect()
+      bindDouyinFeedWatcher()
       scheduleSync(true)
     }
   })

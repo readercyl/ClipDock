@@ -55,14 +55,15 @@ def render_icon(size: int) -> bytearray:
     sub = 6 if size <= 32 else 4
     inv_sub2 = 1.0 / (sub * sub)
 
-    bw = 0.33
-    bh = 0.49
-    notch_y = 0.16
+    bw = 0.365
+    bh = 0.535
+    notch_y = 0.165
     slope = (bh - notch_y) / bw
     norm_v = math.hypot(1.0, slope)
-    plus_arm = 0.165
-    plus_thick = 0.058 if size <= 32 else 0.050
+    plus_arm = 0.175
+    plus_thick = 0.062 if size <= 32 else 0.052
     plus_r = plus_thick * 0.45
+    rim_w = 1.15 if size <= 32 else 2.0
 
     for y in range(size):
         for x in range(size):
@@ -70,31 +71,51 @@ def render_icon(size: int) -> bytearray:
             for sy in range(sub):
                 py = y + (sy + 0.5) / sub
                 ny = (py - c) / hw
-                t = max(0.0, min(1.0, (py + (x + 0.5) * 0.25) / (size * 1.25)))
-                r_bg = (255 * (1.0 - t) + 220 * t) / 255.0
-                g_bg = (52 * (1.0 - t) + 28 * t) / 255.0
-                b_bg = (84 * (1.0 - t) + 60 * t) / 255.0
+                t = max(0.0, min(1.0, (py + (x + 0.5) * 0.35) / (size * 1.35)))
+                # Douyin obsidian black base gradient (#242736 -> #0F1016)
+                r_bg = (36 * (1.0 - t) + 15 * t) / 255.0
+                g_bg = (39 * (1.0 - t) + 16 * t) / 255.0
+                b_bg = (54 * (1.0 - t) + 22 * t) / 255.0
+                # Xiaohongshu red bookmark gradient (#FF3352 -> #D81634)
+                t_m = max(0.0, min(1.0, (ny + bh) / (2.0 * bh)))
+                r_mk = (255 * (1.0 - t_m) + 216 * t_m) / 255.0
+                g_mk = (51 * (1.0 - t_m) + 22 * t_m) / 255.0
+                b_mk = (82 * (1.0 - t_m) + 52 * t_m) / 255.0
                 for sx in range(sub):
                     px = x + (sx + 0.5) / sub
                     nx = (px - c) / hw
 
                     d_bg = sdf_round_rect(px, py, c, c, hw, hw, radius)
                     a_bg = max(0.0, min(1.0, 0.5 - d_bg / aa))
-                    col = (r_bg, g_bg, b_bg, a_bg)
+                    # Subtle crimson ambient glow at bottom-right inside squircle
+                    glow_d = math.hypot(nx - 0.55, ny - 0.65)
+                    glow = max(0.0, 1.0 - glow_d / 1.45) ** 2 * 0.20
+                    col = (
+                        r_bg + (1.0 - r_bg) * glow,
+                        g_bg + (0.14 - g_bg) * glow,
+                        b_bg + (0.26 - b_bg) * glow,
+                        a_bg,
+                    )
 
-                    d_box = sdf_round_rect(nx, ny, 0.0, 0.0, bw, bh, 0.095)
+                    # Crisp thin red-tinted inner rim so icon pops on dark toolbars too
+                    if a_bg > 0.0 and d_bg > -rim_w - aa:
+                        a_rim = max(0.0, min(1.0, 1.0 - abs(d_bg + rim_w * 0.6) / (rim_w * 0.6 + aa * 0.5)))
+                        if a_rim > 0.0:
+                            col = blend(col, (1.0, 0.14, 0.26, a_rim * 0.38 * a_bg))
+
+                    d_box = sdf_round_rect(nx, ny, 0.0, 0.0, bw, bh, 0.105)
                     v_y = notch_y + slope * abs(nx)
                     d_above_v = (ny - v_y) / norm_v
                     d_mark = max(d_box, d_above_v)
 
-                    d_h = sdf_round_rect(nx, ny, 0.0, -0.11, plus_arm, plus_thick, plus_r)
-                    d_v = sdf_round_rect(nx, ny, 0.0, -0.11, plus_thick, plus_arm, plus_r)
+                    d_h = sdf_round_rect(nx, ny, 0.0, -0.115, plus_arm, plus_thick, plus_r)
+                    d_v = sdf_round_rect(nx, ny, 0.0, -0.115, plus_thick, plus_arm, plus_r)
                     d_plus = min(d_h, d_v)
                     d_final = max(d_mark, -d_plus)
 
                     a_mark = max(0.0, min(1.0, 0.5 - (d_final * hw) / aa))
                     if a_mark > 0.0 and a_bg > 0.0:
-                        col = blend(col, (1.0, 1.0, 1.0, a_mark * 0.995 * a_bg))
+                        col = blend(col, (r_mk, g_mk, b_mk, a_mark * 0.995 * a_bg))
 
                     a_acc += col[3]
                     r_acc += col[0] * col[3]
