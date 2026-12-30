@@ -45,25 +45,35 @@ def blend(dst: tuple[float, float, float, float], src: tuple[float, float, float
     )
 
 
+def sdf_bookmark(nx: float, ny: float, ox: float, oy: float, bw: float, bh: float, notch: float) -> float:
+    x = nx - ox
+    y = ny - oy
+    d_box = sdf_round_rect(x, y, 0.0, 0.0, bw, bh, 0.105)
+    slope = (bh - notch) / bw
+    norm_v = math.hypot(1.0, slope)
+    v_y = notch + slope * abs(x)
+    d_above_v = (y - v_y) / norm_v
+    return max(d_box, d_above_v)
+
+
 def render_icon(size: int) -> bytearray:
     buf = bytearray(size * size * 4)
     c = size / 2.0
     pad = size * 0.055
     hw = c - pad
     radius = size * 0.24
-    aa = 0.42 if size <= 32 else 0.85
+    aa = 0.45 if size <= 32 else 0.85
     sub = 6 if size <= 32 else 4
     inv_sub2 = 1.0 / (sub * sub)
 
-    bw = 0.365
-    bh = 0.535
-    notch_y = 0.165
-    slope = (bh - notch_y) / bw
-    norm_v = math.hypot(1.0, slope)
-    plus_arm = 0.175
+    # Variant A: ~65% bright Xiaohongshu red bg, ~22% crisp white bookmark, ~13% Douyin black offset layer & plus
+    bw = 0.34
+    bh = 0.50
+    notch_y = 0.145
+    plus_arm = 0.165
     plus_thick = 0.062 if size <= 32 else 0.052
     plus_r = plus_thick * 0.45
-    rim_w = 1.15 if size <= 32 else 2.0
+    blk = (22 / 255.0, 24 / 255.0, 35 / 255.0)  # #161823
 
     for y in range(size):
         for x in range(size):
@@ -71,51 +81,40 @@ def render_icon(size: int) -> bytearray:
             for sy in range(sub):
                 py = y + (sy + 0.5) / sub
                 ny = (py - c) / hw
-                t = max(0.0, min(1.0, (py + (x + 0.5) * 0.35) / (size * 1.35)))
-                # Douyin obsidian black base gradient (#242736 -> #0F1016)
-                r_bg = (36 * (1.0 - t) + 15 * t) / 255.0
-                g_bg = (39 * (1.0 - t) + 16 * t) / 255.0
-                b_bg = (54 * (1.0 - t) + 22 * t) / 255.0
-                # Xiaohongshu red bookmark gradient (#FF3352 -> #D81634)
-                t_m = max(0.0, min(1.0, (ny + bh) / (2.0 * bh)))
-                r_mk = (255 * (1.0 - t_m) + 216 * t_m) / 255.0
-                g_mk = (51 * (1.0 - t_m) + 22 * t_m) / 255.0
-                b_mk = (82 * (1.0 - t_m) + 52 * t_m) / 255.0
+                t = max(0.0, min(1.0, (py + (x + 0.5) * 0.25) / (size * 1.25)))
+                # Bright Xiaohongshu red gradient (#FF3352 -> #ED173B)
+                r_bg = (255 * (1.0 - t) + 237 * t) / 255.0
+                g_bg = (51 * (1.0 - t) + 23 * t) / 255.0
+                b_bg = (82 * (1.0 - t) + 59 * t) / 255.0
                 for sx in range(sub):
                     px = x + (sx + 0.5) / sub
                     nx = (px - c) / hw
 
                     d_bg = sdf_round_rect(px, py, c, c, hw, hw, radius)
                     a_bg = max(0.0, min(1.0, 0.5 - d_bg / aa))
-                    # Subtle crimson ambient glow at bottom-right inside squircle
-                    glow_d = math.hypot(nx - 0.55, ny - 0.65)
-                    glow = max(0.0, 1.0 - glow_d / 1.45) ** 2 * 0.20
-                    col = (
-                        r_bg + (1.0 - r_bg) * glow,
-                        g_bg + (0.14 - g_bg) * glow,
-                        b_bg + (0.26 - b_bg) * glow,
-                        a_bg,
-                    )
+                    if a_bg <= 0.0:
+                        continue
+                    col = (r_bg, g_bg, b_bg, a_bg)
 
-                    # Crisp thin red-tinted inner rim so icon pops on dark toolbars too
-                    if a_bg > 0.0 and d_bg > -rim_w - aa:
-                        a_rim = max(0.0, min(1.0, 1.0 - abs(d_bg + rim_w * 0.6) / (rim_w * 0.6 + aa * 0.5)))
-                        if a_rim > 0.0:
-                            col = blend(col, (1.0, 0.14, 0.26, a_rim * 0.38 * a_bg))
+                    # Douyin black offset shadow bookmark (bottom-right)
+                    d_sh = sdf_bookmark(nx, ny, 0.075, 0.065, bw, bh, notch_y)
+                    a_sh = max(0.0, min(1.0, 0.5 - (d_sh * hw) / aa))
+                    if a_sh > 0.0:
+                        col = blend(col, (blk[0], blk[1], blk[2], a_sh * 0.96 * a_bg))
 
-                    d_box = sdf_round_rect(nx, ny, 0.0, 0.0, bw, bh, 0.105)
-                    v_y = notch_y + slope * abs(nx)
-                    d_above_v = (ny - v_y) / norm_v
-                    d_mark = max(d_box, d_above_v)
+                    # Crisp white main bookmark (shifted slightly top-left to balance)
+                    d_bm = sdf_bookmark(nx, ny, -0.035, -0.03, bw, bh, notch_y)
+                    a_bm = max(0.0, min(1.0, 0.5 - (d_bm * hw) / aa))
+                    if a_bm > 0.0:
+                        col = blend(col, (1.0, 1.0, 1.0, a_bm * a_bg))
 
-                    d_h = sdf_round_rect(nx, ny, 0.0, -0.115, plus_arm, plus_thick, plus_r)
-                    d_v = sdf_round_rect(nx, ny, 0.0, -0.115, plus_thick, plus_arm, plus_r)
+                    # Sharp Douyin black plus inside the white bookmark
+                    d_h = sdf_round_rect(nx, ny, -0.035, -0.14, plus_arm, plus_thick, plus_r)
+                    d_v = sdf_round_rect(nx, ny, -0.035, -0.14, plus_thick, plus_arm, plus_r)
                     d_plus = min(d_h, d_v)
-                    d_final = max(d_mark, -d_plus)
-
-                    a_mark = max(0.0, min(1.0, 0.5 - (d_final * hw) / aa))
-                    if a_mark > 0.0 and a_bg > 0.0:
-                        col = blend(col, (r_mk, g_mk, b_mk, a_mark * 0.995 * a_bg))
+                    a_plus = max(0.0, min(1.0, 0.5 - (d_plus * hw) / aa))
+                    if a_plus > 0.0 and a_bm > 0.0:
+                        col = blend(col, (blk[0], blk[1], blk[2], a_plus * a_bm * a_bg))
 
                     a_acc += col[3]
                     r_acc += col[0] * col[3]

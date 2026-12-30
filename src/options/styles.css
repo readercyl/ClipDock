@@ -54,12 +54,11 @@ body {
   width: 48px;
   height: 48px;
   border-radius: 14px;
-  background: linear-gradient(145deg, #242736, #0f1016);
-  border: 1px solid rgba(255, 36, 66, 0.35);
-  color: #ff2442;
+  background: linear-gradient(145deg, #ff3352, #ed173b);
+  color: #ffffff;
   display: grid;
   place-items: center;
-  box-shadow: 0 4px 12px rgba(22, 24, 35, 0.14);
+  box-shadow: 0 6px 16px rgba(255, 36, 66, 0.28);
 }
 
 .eyebrow {
