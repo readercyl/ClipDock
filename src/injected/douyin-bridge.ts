@@ -1,14 +1,16 @@
 import {
+  detectActiveDouyinFeedIdFromDom,
   extractDouyinBloggerRecord,
   extractDouyinNoteRecord,
   normalizeDouyinIdFromUrl
 } from "../shared/douyin-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
-const MAX_CACHED_AWEMES = 60
+const MAX_CACHED_AWEMES = 120
 const MAX_CACHED_USERS = 30
 const FALLBACK_COOLDOWN_MS = 3000
 const CIRCUIT_BREAK_MS = 60000
+const WEBPACK_RETRY_COOLDOWN_MS = 5000
 
 const ENDPOINT_VERSION: Record<string, { version_code: string; version_name: string }> = {
   "/aweme/v1/web/aweme/detail/": { version_code: "190500", version_name: "19.5.0" },
@@ -41,7 +43,8 @@ type HostRequestFn = (
 
 let hostGetFn: HostRequestFn | null = null
 let hostPostFn: HostRequestFn | null = null
-let webpackScanned = false
+let lastWebpackScanAt = 0
+const inflightRequests = new Map<string, Promise<Record<string, unknown> | null>>()
 
 function getWin(): Record<string, unknown> {
   return window as unknown as Record<string, unknown>
@@ -63,8 +66,76 @@ function setBoundedCache(
   }
 }
 
+function mergeDefined(
+  base: Record<string, unknown> | undefined,
+  overlay: Record<string, unknown>
+): Record<string, unknown> {
+  if (!base) return { ...overlay }
+  const out: Record<string, unknown> = { ...base }
+  for (const [k, v] of Object.entries(overlay)) {
+    if (v === undefined || v === null || v === "") continue
+    if (Array.isArray(v) && v.length === 0 && Array.isArray(out[k]) && (out[k] as unknown[]).length > 0) continue
+    if (
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      typeof out[k] === "object" &&
+      out[k] !== null &&
+      !Array.isArray(out[k])
+    ) {
+      out[k] = mergeDefined(out[k] as Record<string, unknown>, v as Record<string, unknown>)
+      continue
+    }
+    out[k] = v
+  }
+  return out
+}
+
+function hasVisibleDyCaptcha(): boolean {
+  try {
+    const captcha = document.querySelector(
+      "#captcha_container, .captcha_verify_container, [class*='secsdk-captcha']"
+    ) as HTMLElement | null
+    if (!captcha || captcha.children.length === 0) return false
+    const style = window.getComputedStyle(captcha)
+    return style.display !== "none" && style.visibility !== "hidden" && captcha.getClientRects().length > 0
+  } catch {
+    return false
+  }
+}
+
+function runSingleflight(
+  key: string,
+  task: () => Promise<Record<string, unknown> | null>
+): Promise<Record<string, unknown> | null> {
+  const existing = inflightRequests.get(key)
+  if (existing) return existing
+  const promise = task().finally(() => {
+    if (inflightRequests.get(key) === promise) {
+      inflightRequests.delete(key)
+    }
+  })
+  inflightRequests.set(key, promise)
+  return promise
+}
+
+function isCompleteAweme(aweme: Record<string, unknown> | undefined): boolean {
+  if (!aweme) return false
+  const stats = (aweme.statistics || {}) as Record<string, unknown>
+  return Boolean(
+    (typeof aweme.desc === "string" && aweme.desc.length > 0) ||
+      stats.collect_count !== undefined ||
+      stats.digg_count !== undefined
+  )
+}
+
 function canAttemptActiveFallback(key: string): { ok: boolean; reason?: string } {
   const now = Date.now()
+  if (hasVisibleDyCaptcha()) {
+    const reason = "检测到抖音验证码弹窗，请先手动完成验证后再采集"
+    cache.circuitOpenUntil = now + CIRCUIT_BREAK_MS
+    cache.circuitReason = reason
+    return { ok: false, reason }
+  }
   if (now < cache.circuitOpenUntil) {
     return { ok: false, reason: cache.circuitReason || "已触发抖音风控，请稍后再试" }
   }
@@ -98,14 +169,20 @@ function tryJsonParse(raw: string): Record<string, unknown> | null {
 function ingestAweme(aweme: unknown): void {
   if (!aweme || typeof aweme !== "object") return
   const rec = aweme as Record<string, unknown>
+  // Skip live rooms from feed streams so they don't get stored as normal videos
+  if (Number(rec.aweme_type) === 101 || (rec.cell_room && !rec.video)) return
   const id = String(rec.aweme_id || "").trim()
   if (!id) return
-  setBoundedCache(cache.awemes, id, rec, MAX_CACHED_AWEMES)
+  const prevAweme = cache.awemes.get(id)
+  setBoundedCache(cache.awemes, id, mergeDefined(prevAweme, rec), MAX_CACHED_AWEMES)
   const author = rec.author as Record<string, unknown> | undefined
   const secUid = String(author?.sec_uid || "").trim()
-  if (secUid && author && !cache.users.has(secUid) && author.follower_count !== undefined) {
-    // Only seed minimal profile when follower_count exists; full profile still preferred from user/profile/other
-    setBoundedCache(cache.users, secUid, author, MAX_CACHED_USERS)
+  if (secUid && author && (author.follower_count !== undefined || author.total_favorited !== undefined)) {
+    const prevUser = cache.users.get(secUid)
+    // Never overwrite full profile metrics with a thinner author stub
+    if (!prevUser || prevUser.total_favorited === undefined || author.total_favorited !== undefined) {
+      setBoundedCache(cache.users, secUid, mergeDefined(prevUser, author), MAX_CACHED_USERS)
+    }
   }
 }
 
@@ -126,9 +203,40 @@ function ingestDouyinPayload(urlStr: string, payload: Record<string, unknown> | 
     return
   }
 
-  if (pathname === "/aweme/v1/web/aweme/post" || pathname === "/aweme/v1/web/aweme/post/") {
+  if (
+    pathname === "/aweme/v1/web/aweme/post" ||
+    pathname === "/aweme/v1/web/aweme/post/" ||
+    pathname === "/aweme/v1/web/tab/feed" ||
+    pathname === "/aweme/v1/web/tab/feed/" ||
+    pathname === "/aweme/v1/web/follow/feed" ||
+    pathname === "/aweme/v1/web/follow/feed/" ||
+    pathname === "/aweme/v1/web/familiar/feed" ||
+    pathname === "/aweme/v1/web/familiar/feed/" ||
+    pathname === "/aweme/v1/web/module/feed" ||
+    pathname === "/aweme/v1/web/module/feed/" ||
+    pathname === "/aweme/v1/web/aweme/related" ||
+    pathname === "/aweme/v1/web/aweme/related/" ||
+    pathname === "/aweme/v1/web/mix/aweme" ||
+    pathname === "/aweme/v1/web/mix/aweme/"
+  ) {
     const list = Array.isArray(payload.aweme_list) ? payload.aweme_list : []
     for (const item of list) ingestAweme(item)
+    const dataList = Array.isArray(payload.data) ? (payload.data as Array<Record<string, unknown>>) : []
+    for (const entry of dataList) {
+      if (!entry || typeof entry !== "object") continue
+      ingestAweme(entry.aweme || entry.aweme_info || (entry.aweme_id ? entry : null))
+    }
+    const cards = Array.isArray(payload.cards) ? (payload.cards as Array<Record<string, unknown>>) : []
+    for (const card of cards) {
+      if (!card || typeof card !== "object") continue
+      ingestAweme(card.aweme || card.aweme_info)
+    }
+    if (pathname.includes("/feed")) {
+      window.postMessage(
+        { channel: CHANNEL, direction: "to-isolated", event: "FEED_UPDATED", href: location.href },
+        location.origin
+      )
+    }
     return
   }
 
@@ -136,7 +244,8 @@ function ingestDouyinPayload(urlStr: string, payload: Record<string, unknown> | 
     const user = payload.user as Record<string, unknown> | undefined
     const secUid = String(user?.sec_uid || searchParams?.get("sec_user_id") || "").trim()
     if (secUid && user && typeof user === "object") {
-      setBoundedCache(cache.users, secUid, user, MAX_CACHED_USERS)
+      const prev = cache.users.get(secUid)
+      setBoundedCache(cache.users, secUid, mergeDefined(prev, user), MAX_CACHED_USERS)
     }
     return
   }
@@ -145,7 +254,8 @@ function ingestDouyinPayload(urlStr: string, payload: Record<string, unknown> | 
     const user = payload.user as Record<string, unknown> | undefined
     const secUid = String(user?.sec_uid || "").trim()
     if (secUid && user && typeof user === "object") {
-      setBoundedCache(cache.users, secUid, user, MAX_CACHED_USERS)
+      const prev = cache.users.get(secUid)
+      setBoundedCache(cache.users, secUid, mergeDefined(prev, user), MAX_CACHED_USERS)
     }
   }
 }
@@ -175,6 +285,12 @@ function isTargetDouyinUrl(rawUrl: string): boolean {
   return (
     rawUrl.includes("/aweme/v1/web/aweme/detail") ||
     rawUrl.includes("/aweme/v1/web/aweme/post") ||
+    rawUrl.includes("/aweme/v1/web/tab/feed") ||
+    rawUrl.includes("/aweme/v1/web/follow/feed") ||
+    rawUrl.includes("/aweme/v1/web/familiar/feed") ||
+    rawUrl.includes("/aweme/v1/web/module/feed") ||
+    rawUrl.includes("/aweme/v1/web/aweme/related") ||
+    rawUrl.includes("/aweme/v1/web/mix/aweme") ||
     rawUrl.includes("/aweme/v1/web/user/profile/other") ||
     rawUrl.includes("/aweme/v1/web/user/profile/self")
   )
@@ -246,10 +362,21 @@ function installNetworkHooks(): void {
         "load",
         () => {
           try {
+            const bdturing = this.getResponseHeader?.("x-vc-bdturing-parameters")
+            if (bdturing) {
+              cache.circuitOpenUntil = Date.now() + CIRCUIT_BREAK_MS
+              cache.circuitReason = "已触发抖音平台验证，请先手动完成验证码后再试"
+              return
+            }
             if (this.responseType === "" || this.responseType === "text") {
               const parsed = tryJsonParse(this.responseText || "")
               const bodyRisk = checkRiskSignals(null, parsed)
-              if (!bodyRisk) ingestDouyinPayload(this._cdDyUrl || "", parsed)
+              if (bodyRisk) {
+                cache.circuitOpenUntil = Date.now() + CIRCUIT_BREAK_MS
+                cache.circuitReason = bodyRisk
+                return
+              }
+              ingestDouyinPayload(this._cdDyUrl || "", parsed)
             }
           } catch {
             // ignore
@@ -264,8 +391,10 @@ function installNetworkHooks(): void {
 
 /** Locate Douyin's own signed request helpers from webpack chunks (mirrors 社媒助手 v3.7.1). */
 function discoverHostRequestHelpers(): void {
-  if (webpackScanned) return
-  webpackScanned = true
+  if (hostGetFn) return
+  const now = Date.now()
+  if (now - lastWebpackScanAt < WEBPACK_RETRY_COOLDOWN_MS) return
+  lastWebpackScanAt = now
   try {
     const win = getWin()
     for (const key of Object.keys(win)) {
@@ -390,22 +519,25 @@ async function resolveRawAweme(
   allowNetwork: boolean
 ): Promise<Record<string, unknown> | null> {
   const cached = cache.awemes.get(awemeId)
-  if (cached) return cached
+  if (cached && (!allowNetwork || isCompleteAweme(cached))) return cached
   if (!allowNetwork) return null
 
-  const gate = canAttemptActiveFallback(`aweme:${awemeId}`)
-  if (!gate.ok) {
-    if (gate.reason) throw new Error(gate.reason)
-    return null
-  }
+  const fetched = await runSingleflight(`aweme:${awemeId}`, async () => {
+    const gate = canAttemptActiveFallback(`aweme:${awemeId}`)
+    if (!gate.ok) {
+      if (gate.reason) throw new Error(gate.reason)
+      return null
+    }
 
-  const res = await hostGet("/aweme/v1/web/aweme/detail/", { aweme_id: awemeId }, `aweme:${awemeId}`)
-  const detail = res?.aweme_detail as Record<string, unknown> | undefined
-  if (detail && typeof detail === "object") {
-    ingestAweme(detail)
-    return detail
-  }
-  return null
+    const res = await hostGet("/aweme/v1/web/aweme/detail/", { aweme_id: awemeId }, `aweme:${awemeId}`)
+    const detail = res?.aweme_detail as Record<string, unknown> | undefined
+    if (detail && typeof detail === "object") {
+      ingestAweme(detail)
+      return cache.awemes.get(awemeId) || detail
+    }
+    return null
+  })
+  return fetched || cached || null
 }
 
 async function resolveRawUser(
@@ -416,38 +548,47 @@ async function resolveRawUser(
   if (cached && cached.total_favorited !== undefined) return cached
   if (!allowNetwork) return cached || null
 
-  const gate = canAttemptActiveFallback(`user:${secUid}`)
-  if (!gate.ok) {
-    if (gate.reason) throw new Error(gate.reason)
-    return cached || null
-  }
+  const fetched = await runSingleflight(`user:${secUid}`, async () => {
+    const gate = canAttemptActiveFallback(`user:${secUid}`)
+    if (!gate.ok) {
+      if (gate.reason) throw new Error(gate.reason)
+      return null
+    }
 
-  const res = await hostGet(
-    "/aweme/v1/web/user/profile/other/",
-    {
-      sec_user_id: secUid,
-      source: "channel_pc_web",
-      publish_video_strategy_type: 2,
-      personal_center_strategy: 1,
-      profile_other_record_enable: 1,
-      land_to: 1
-    },
-    `user:${secUid}`
-  )
-  const user = res?.user as Record<string, unknown> | undefined
-  if (user && typeof user === "object") {
-    setBoundedCache(cache.users, secUid, user, MAX_CACHED_USERS)
-    return user
-  }
-  return cached || null
+    const res = await hostGet(
+      "/aweme/v1/web/user/profile/other/",
+      {
+        sec_user_id: secUid,
+        source: "channel_pc_web",
+        publish_video_strategy_type: 2,
+        personal_center_strategy: 1,
+        profile_other_record_enable: 1,
+        land_to: 1
+      },
+      `user:${secUid}`
+    )
+    const user = res?.user as Record<string, unknown> | undefined
+    if (user && typeof user === "object") {
+      const merged = mergeDefined(cache.users.get(secUid), user)
+      setBoundedCache(cache.users, secUid, merged, MAX_CACHED_USERS)
+      return merged
+    }
+    return null
+  })
+  return fetched || cached || null
 }
 
 function scrapeFallbackAwemeFromDom(awemeId: string): Record<string, unknown> | null {
+  const activeFeed = document.querySelector('[data-e2e="feed-active-video"]')
   const desc = (
-    document.querySelector('[data-e2e="detail-video-info"] h1, [data-e2e="video-desc"]')?.textContent || ""
+    activeFeed?.querySelector('[data-e2e="video-desc"]')?.textContent ||
+    document.querySelector('[data-e2e="detail-video-info"] h1, [data-e2e="video-desc"]')?.textContent ||
+    ""
   ).trim()
   const nickname = (
-    document.querySelector('[data-e2e="detail-video-info"] [data-e2e="user-title"], [data-e2e="feed-active-video"] [data-e2e="video-author-name"]')?.textContent || ""
+    activeFeed?.querySelector('[data-e2e="video-author-name"], [data-e2e="feed-video-nickname"]')?.textContent ||
+    document.querySelector('[data-e2e="detail-video-info"] [data-e2e="user-title"]')?.textContent ||
+    ""
   ).trim()
   if (!desc && !nickname) return null
   return {
@@ -476,7 +617,9 @@ function resolveCurrentSecUid(infoId: string, isSelf?: boolean): string {
 
 async function handleBridgeCommand(action: string, payload: Record<string, unknown>): Promise<unknown> {
   if (action === "INSPECT_CURRENT_PAGE") {
-    const info = normalizeDouyinIdFromUrl(location.href)
+    const urlInfo = normalizeDouyinIdFromUrl(location.href)
+    const feedAwemeId = urlInfo.kind === "unknown" ? detectActiveDouyinFeedIdFromDom(document) : ""
+    const info = feedAwemeId ? { kind: "note" as const, id: feedAwemeId, isSelf: false } : urlInfo
     if (info.kind === "note") {
       const raw = (await resolveRawAweme(info.id, false)) || scrapeFallbackAwemeFromDom(info.id)
       if (!raw) {
@@ -563,7 +706,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
 
   if (action === "EXTRACT_NOTE") {
     const info = normalizeDouyinIdFromUrl(location.href)
-    const awemeId = String(payload.noteId || info.id || "").trim()
+    const awemeId = String(payload.noteId || info.id || detectActiveDouyinFeedIdFromDom(document) || "").trim()
     if (!awemeId || !/^\d+$/.test(awemeId)) {
       throw new Error("未识别到当前抖音作品 ID")
     }

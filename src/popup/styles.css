@@ -1,14 +1,16 @@
 :root {
-  --bg: #f7f6f2;
+  --bg: #f5f5f7;
   --surface: #ffffff;
-  --ink: #17181c;
-  --muted: #666a73;
-  --line: rgba(23, 24, 28, 0.11);
-  --accent: #e8354d;
-  --accent-hover: #d42941;
+  --dy-black: #161823;
+  --dy-black-hover: #232634;
+  --ink: #161823;
+  --muted: #64687a;
+  --line: rgba(22, 24, 35, 0.10);
+  --accent: #ff2442;
+  --accent-hover: #e01b37;
   --ok: #15803d;
-  --err: #b91c1c;
-  --card-shadow: 0 1px 2px rgba(23, 24, 28, 0.04);
+  --err: #d91b37;
+  --card-shadow: 0 2px 8px rgba(22, 24, 35, 0.05);
 }
 
 * {
@@ -44,26 +46,28 @@ body {
   gap: 8px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 9px 11px;
+  border-radius: 999px;
+  padding: 7px 9px 7px 10px;
+  color: var(--ink);
   box-shadow: var(--card-shadow);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
 }
 
 .brand-badge {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: linear-gradient(145deg, #ff3452, #da1c3c);
-  color: #fff;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, #ff3352, #ed173b);
+  color: #ffffff;
   display: grid;
   place-items: center;
-  box-shadow: 0 2px 6px rgba(232, 53, 77, 0.25);
+  box-shadow: 0 2px 8px rgba(255, 36, 66, 0.28);
+  flex-shrink: 0;
 }
 
 .brand h1 {
@@ -71,6 +75,7 @@ body {
   font-size: 14px;
   font-weight: 650;
   line-height: 1.2;
+  color: var(--dy-black);
 }
 
 .brand p {
@@ -87,9 +92,9 @@ body {
 
 .pill {
   font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: #f2f0eb;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #f2f3f6;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -100,14 +105,14 @@ body {
 }
 
 .pill.warn {
-  background: rgba(185, 28, 28, 0.1);
+  background: rgba(255, 36, 66, 0.12);
   color: var(--err);
 }
 
 .icon-btn {
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
@@ -117,8 +122,9 @@ body {
 }
 
 .icon-btn:hover {
-  color: var(--ink);
-  background: #f2f0eb;
+  color: var(--dy-black);
+  background: #f2f3f6;
+  border-color: rgba(22, 24, 35, 0.22);
 }
 
 .update-banner {
@@ -126,10 +132,10 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  border-radius: 12px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
   background: var(--surface);
-  border: 1px solid rgba(232, 53, 77, 0.28);
+  border: 1px solid rgba(255, 36, 66, 0.30);
   color: var(--ink);
   font-size: 12px;
   font-weight: 500;
@@ -153,8 +159,8 @@ body {
   border: 0;
   background: var(--accent);
   color: #fff;
-  border-radius: 7px;
-  padding: 4px 9px;
+  border-radius: 999px;
+  padding: 5px 11px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -163,8 +169,8 @@ body {
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 12px;
+  border-radius: 16px;
+  padding: 13px;
   box-shadow: var(--card-shadow);
 }
 
@@ -186,16 +192,16 @@ body {
 .tag {
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: #f2f0eb;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f0f1f5;
   color: var(--ink);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .tag.xhs {
-  background: rgba(232, 53, 77, 0.1);
+  background: rgba(255, 36, 66, 0.11);
   color: var(--accent);
 }
 
@@ -205,7 +211,7 @@ body {
 }
 
 .tag.lib.out {
-  background: #f2f0eb;
+  background: #f0f1f5;
   color: var(--muted);
 }
 
@@ -256,27 +262,27 @@ body {
 
 .seg {
   display: inline-flex;
-  background: #f2f0eb;
+  background: #f0f1f5;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: 999px;
   gap: 2px;
 }
 
 .seg button {
   border: 0;
   background: transparent;
-  padding: 4px 8px;
-  border-radius: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
   font-size: 11px;
   color: var(--muted);
   cursor: pointer;
 }
 
 .seg button.active {
-  background: var(--surface);
-  color: var(--ink);
+  background: var(--dy-black);
+  color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 3px rgba(22, 24, 35, 0.18);
 }
 
 .ad-row {
@@ -300,10 +306,15 @@ body {
   flex: 1;
   min-width: 0;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 999px;
   font-size: 12px;
+}
+
+.mini-input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .btn-pair {
@@ -321,18 +332,20 @@ body {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 34px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid rgba(22, 24, 35, 0.18);
   background: var(--surface);
-  color: var(--ink);
+  color: var(--dy-black);
   font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
 }
 
 .btn:hover {
-  background: #f5f3ee;
+  background: #f5f5f7;
+  border-color: var(--dy-black);
 }
 
 .btn:disabled {
@@ -389,10 +402,10 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: #faf9f6;
-  border: 1px solid rgba(23, 24, 28, 0.06);
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: #f5f5f7;
+  border: 1px solid rgba(22, 24, 35, 0.06);
 }
 
 .recent-main {
@@ -431,8 +444,8 @@ body {
   color: var(--muted);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 7px 10px;
+  border-radius: 999px;
+  padding: 7px 13px;
   box-shadow: var(--card-shadow);
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  detectActiveDouyinFeedIdFromDom,
   extractDouyinBloggerRecord,
   extractDouyinCoverUrl,
   extractDouyinNoteRecord,
@@ -210,5 +211,46 @@ describe("douyin record extraction", () => {
     expect(dyCols.find((c) => c.key === "red_id")?.name).toBe("抖音号")
     expect(dyCols.find((c) => c.key === "interaction_count")?.name).toBe("获赞")
     expect(getNoteColumns("douyin").find((c) => c.key === "note_id")?.name).toBe("作品ID")
+  })
+})
+
+describe("detectActiveDouyinFeedIdFromDom", () => {
+  it("reads data-e2e-vid from active feed container and ignores non-active links", () => {
+    const fakeDoc = {
+      querySelector: (sel: string) => {
+        if (sel === '[data-e2e="feed-active-video"]') {
+          return {
+            getAttribute: (name: string) => (name === "data-e2e-vid" ? "7456123456789018888" : null),
+            querySelector: () => null
+          }
+        }
+        return null
+      },
+      querySelectorAll: () => []
+    } as unknown as Document
+    expect(detectActiveDouyinFeedIdFromDom(fakeDoc)).toBe("7456123456789018888")
+
+    const linkDoc = {
+      querySelector: (sel: string) => {
+        if (sel === '[data-e2e="feed-active-video"]') {
+          return {
+            getAttribute: () => null,
+            querySelector: (inner: string) =>
+              inner.includes("a[href")
+                ? { getAttribute: () => "/video/7456123456789017777" }
+                : null
+          }
+        }
+        return null
+      },
+      querySelectorAll: () => []
+    } as unknown as Document
+    expect(detectActiveDouyinFeedIdFromDom(linkDoc)).toBe("7456123456789017777")
+
+    const emptyDoc = {
+      querySelector: () => null,
+      querySelectorAll: () => []
+    } as unknown as Document
+    expect(detectActiveDouyinFeedIdFromDom(emptyDoc)).toBe("")
   })
 })

@@ -1,14 +1,16 @@
 :root {
-  --bg: #f7f6f2;
+  --bg: #f5f5f7;
   --surface: #ffffff;
-  --ink: #17181c;
-  --muted: #666a73;
-  --line: rgba(23, 24, 28, 0.11);
-  --accent: #e8354d;
-  --accent-hover: #d42941;
+  --dy-black: #161823;
+  --dy-black-hover: #232634;
+  --ink: #161823;
+  --muted: #64687a;
+  --line: rgba(22, 24, 35, 0.10);
+  --accent: #ff2442;
+  --accent-hover: #e01b37;
   --ok: #15803d;
-  --err: #b91c1c;
-  --card-shadow: 0 1px 2px rgba(23, 24, 28, 0.04);
+  --err: #d91b37;
+  --card-shadow: 0 2px 10px rgba(22, 24, 35, 0.05);
 }
 
 * {
@@ -42,20 +44,21 @@ body {
   gap: 14px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 20px;
+  border-radius: 20px;
+  padding: 22px 20px;
+  color: var(--ink);
   box-shadow: var(--card-shadow);
 }
 
 .brand-mark {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: linear-gradient(145deg, #ff3452, #da1c3c);
-  color: #fff;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #ff3352, #ed173b);
+  color: #ffffff;
   display: grid;
   place-items: center;
-  box-shadow: 0 4px 12px rgba(232, 53, 77, 0.25);
+  box-shadow: 0 6px 16px rgba(255, 36, 66, 0.28);
 }
 
 .eyebrow {
@@ -64,13 +67,16 @@ body {
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--accent);
 }
 
 .rail h1 {
   margin: 0 0 8px;
-  font-size: 22px;
+  font-size: 18.5px;
   font-weight: 700;
+  color: var(--dy-black);
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .tagline {
@@ -81,10 +87,12 @@ body {
 
 .rail-meta {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
   font-size: 12px;
   color: var(--muted);
-  padding-top: 8px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
 }
 
@@ -108,7 +116,7 @@ main {
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 18px;
   padding: 20px 22px;
   box-shadow: var(--card-shadow);
 }
@@ -159,9 +167,9 @@ main {
 }
 
 .standalone-box {
-  background: #faf9f6;
+  background: #f5f5f7;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
   padding: 12px 14px;
   margin-bottom: 14px;
 }
@@ -228,9 +236,9 @@ label {
 input[type="text"],
 select {
   height: 36px;
-  padding: 0 12px;
+  padding: 0 14px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 999px;
   background: #ffffff;
   color: var(--ink);
   font-family: inherit;
@@ -282,9 +290,9 @@ select:focus {
 .advanced-fold {
   margin-top: 10px;
   border: 1px dashed var(--line);
-  border-radius: 10px;
-  padding: 8px 12px;
-  background: #faf9f6;
+  border-radius: 14px;
+  padding: 8px 14px;
+  background: #f5f5f7;
 }
 
 .advanced-fold summary {
@@ -314,18 +322,18 @@ select:focus {
 
 .tab-btn {
   border: 1px solid var(--line);
-  background: #f5f3ee;
+  background: #f0f1f5;
   color: var(--muted);
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
   font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
 }
 
 .tab-btn.active {
-  background: var(--ink);
-  border-color: var(--ink);
+  background: var(--dy-black);
+  border-color: var(--dy-black);
   color: #fff;
 }
 
@@ -334,9 +342,9 @@ select:focus {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px 12px;
   padding: 12px;
-  background: #faf9f6;
+  background: #f5f5f7;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
 }
 
 .fields-grid[hidden] {
@@ -364,16 +372,17 @@ select:focus {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(22, 24, 35, 0.18);
   background: var(--surface);
-  color: var(--ink);
+  color: var(--dy-black);
   font-size: 13px;
   font-weight: 550;
   cursor: pointer;
   text-decoration: none;
+  transition: background 0.15s, border-color 0.15s;
 }
 
 .button[hidden] {
@@ -381,7 +390,8 @@ select:focus {
 }
 
 .button:hover {
-  background: #f3f1ec;
+  background: #f5f5f7;
+  border-color: var(--dy-black);
 }
 
 .button.primary {
@@ -429,9 +439,9 @@ select:focus {
 .opt-label {
   font-size: 11px;
   font-weight: 500;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: #f4f3ef;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #f0f1f5;
   color: var(--muted);
 }
 
@@ -479,11 +489,11 @@ select:focus {
 .update-card .version-pill {
   font-size: 12px;
   font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 6px;
-  background: #f4f3ef;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #f0f1f5;
   border: 1px solid var(--line);
-  color: var(--ink);
+  color: var(--dy-black);
 }
 
 .update-copy {

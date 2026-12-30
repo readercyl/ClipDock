@@ -36,7 +36,7 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
-HOST_VERSION = "0.4.1"
+HOST_VERSION = "0.5.0"
 NATIVE_HOST_NAME = "com.clipdock.host"
 PREV_NATIVE_HOST_NAME = "com.redclipper.host"
 LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
@@ -553,6 +553,8 @@ def resolve_db_path(cfg: Dict[str, Any], data_dir: Path) -> Path:
 
 
 def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS meta (
@@ -627,6 +629,104 @@ def _sig_str(path: Path) -> str:
     return f"{sig[0]}:{sig[1]}" if sig else "0:0"
 
 
+def _note_row_tuple(row: Dict[str, Any]) -> Tuple[Any, ...]:
+    metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+    return (
+        str(row.get("id") or ""),
+        _infer_platform(row.get("platform"), row.get("id"), row.get("url")),
+        str(row.get("note_id") or ""),
+        str(row.get("url") or ""),
+        str(row.get("note_type") or ""),
+        str(row.get("title") or ""),
+        str(row.get("content") or ""),
+        str(row.get("account_scope") or ""),
+        str(row.get("author") or ""),
+        str(row.get("author_uid") or ""),
+        metrics.get("likes"),
+        metrics.get("collects"),
+        metrics.get("comments"),
+        row.get("share_count"),
+        row.get("author_fans"),
+        row.get("image_count"),
+        row.get("duration_sec"),
+        str(row.get("published_at") or ""),
+        str(row.get("collected_at") or row.get("captured_at") or ""),
+        str(row.get("updated_at") or ""),
+        1 if row.get("is_ad_sample") else 0,
+        str(row.get("brand_name") or ""),
+        json.dumps(row, ensure_ascii=False),
+    )
+
+
+def _creator_row_tuple(row: Dict[str, Any]) -> Tuple[Any, ...]:
+    return (
+        str(row.get("id") or ""),
+        _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url")),
+        str(row.get("platform_uid") or ""),
+        str(row.get("profile_url") or ""),
+        str(row.get("name") or ""),
+        str(row.get("xhs_id") or ""),
+        str(row.get("gender") or ""),
+        str(row.get("ip_location") or ""),
+        str(row.get("bio") or ""),
+        str(row.get("account_scope") or ""),
+        row.get("fans_count"),
+        row.get("likes_saves_count"),
+        row.get("following_count"),
+        str(row.get("captured_at") or ""),
+        str(row.get("updated_at") or ""),
+        json.dumps(row, ensure_ascii=False),
+    )
+
+
+_NOTE_UPSERT_SQL = """
+    INSERT OR REPLACE INTO notes (
+        id, platform, note_id, url, note_type, title, content, account_scope, author, author_uid,
+        likes, collects, comments, shares, fans_count, image_count, duration_sec,
+        published_at, captured_at, updated_at, is_ad_sample, brand_name, raw_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+_CREATOR_UPSERT_SQL = """
+    INSERT OR REPLACE INTO creators (
+        id, platform, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
+        account_scope, fans_count, likes_saves_count, following_count,
+        captured_at, updated_at, raw_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _upsert_sqlite_row(
+    cfg: Dict[str, Any],
+    data_dir: Path,
+    kind: str,
+    entry: Dict[str, Any],
+    prev_cases_sig: str,
+    prev_creators_sig: str,
+    cases: List[Dict[str, Any]],
+    creators: List[Dict[str, Any]],
+) -> Path:
+    """Fast O(1) SQLite upsert when DB already matches previous JSON signatures; else full sync."""
+    db_path = resolve_db_path(cfg, data_dir)
+    if not db_path.is_file():
+        return sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators, force=True)
+    c_sig = _sig_str(data_dir / "cases.json")
+    r_sig = _sig_str(data_dir / "creators.json")
+    with sqlite3.connect(str(db_path), timeout=10.0) as conn:
+        _init_sqlite_schema(conn)
+        meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
+        if meta.get("cases_sig") == prev_cases_sig and meta.get("creators_sig") == prev_creators_sig:
+            if kind == "note":
+                conn.execute(_NOTE_UPSERT_SQL, _note_row_tuple(entry))
+            else:
+                conn.execute(_CREATOR_UPSERT_SQL, _creator_row_tuple(entry))
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", ("cases_sig", c_sig))
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", ("creators_sig", r_sig))
+            conn.commit()
+            return db_path
+    return sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators, force=True)
+
+
 def sync_sqlite_db(
     cfg: Dict[str, Any],
     data_dir: Path,
@@ -641,7 +741,7 @@ def sync_sqlite_db(
     c_sig = _sig_str(cases_path)
     r_sig = _sig_str(creators_path)
 
-    with sqlite3.connect(str(db_path)) as conn:
+    with sqlite3.connect(str(db_path), timeout=10.0) as conn:
         _init_sqlite_schema(conn)
         if not force and cases is None and creators is None and db_path.is_file():
             meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
@@ -656,84 +756,12 @@ def sync_sqlite_db(
             creators = raw_creators if isinstance(raw_creators, list) else []
 
         conn.execute("DELETE FROM notes")
-        note_rows = []
-        for row in cases:
-            if not isinstance(row, dict) or not row.get("id"):
-                continue
-            metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
-            note_rows.append(
-                (
-                    str(row.get("id") or ""),
-                    _infer_platform(row.get("platform"), row.get("id"), row.get("url")),
-                    str(row.get("note_id") or ""),
-                    str(row.get("url") or ""),
-                    str(row.get("note_type") or ""),
-                    str(row.get("title") or ""),
-                    str(row.get("content") or ""),
-                    str(row.get("account_scope") or ""),
-                    str(row.get("author") or ""),
-                    str(row.get("author_uid") or ""),
-                    metrics.get("likes"),
-                    metrics.get("collects"),
-                    metrics.get("comments"),
-                    row.get("share_count"),
-                    row.get("author_fans"),
-                    row.get("image_count"),
-                    row.get("duration_sec"),
-                    str(row.get("published_at") or ""),
-                    str(row.get("collected_at") or row.get("captured_at") or ""),
-                    str(row.get("updated_at") or ""),
-                    1 if row.get("is_ad_sample") else 0,
-                    str(row.get("brand_name") or ""),
-                    json.dumps(row, ensure_ascii=False),
-                )
-            )
-        conn.executemany(
-            """
-            INSERT OR REPLACE INTO notes (
-                id, platform, note_id, url, note_type, title, content, account_scope, author, author_uid,
-                likes, collects, comments, shares, fans_count, image_count, duration_sec,
-                published_at, captured_at, updated_at, is_ad_sample, brand_name, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            note_rows,
-        )
+        note_rows = [_note_row_tuple(row) for row in cases if isinstance(row, dict) and row.get("id")]
+        conn.executemany(_NOTE_UPSERT_SQL, note_rows)
 
         conn.execute("DELETE FROM creators")
-        creator_rows = []
-        for row in creators:
-            if not isinstance(row, dict) or not row.get("id"):
-                continue
-            creator_rows.append(
-                (
-                    str(row.get("id") or ""),
-                    _infer_platform(row.get("platform"), row.get("id"), row.get("profile_url")),
-                    str(row.get("platform_uid") or ""),
-                    str(row.get("profile_url") or ""),
-                    str(row.get("name") or ""),
-                    str(row.get("xhs_id") or ""),
-                    str(row.get("gender") or ""),
-                    str(row.get("ip_location") or ""),
-                    str(row.get("bio") or ""),
-                    str(row.get("account_scope") or ""),
-                    row.get("fans_count"),
-                    row.get("likes_saves_count"),
-                    row.get("following_count"),
-                    str(row.get("captured_at") or ""),
-                    str(row.get("updated_at") or ""),
-                    json.dumps(row, ensure_ascii=False),
-                )
-            )
-        conn.executemany(
-            """
-            INSERT OR REPLACE INTO creators (
-                id, platform, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
-                account_scope, fans_count, likes_saves_count, following_count,
-                captured_at, updated_at, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            creator_rows,
-        )
+        creator_rows = [_creator_row_tuple(row) for row in creators if isinstance(row, dict) and row.get("id")]
+        conn.executemany(_CREATOR_UPSERT_SQL, creator_rows)
 
         conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", ("cases_sig", c_sig))
         conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", ("creators_sig", r_sig))
@@ -1501,15 +1529,21 @@ def save_note_to_dir(
 
     with data_lock(data_dir):
         ensure_tables(data_dir)
-        raw_cases = read_json(data_dir / "cases.json", default=[])
-        raw_creators = read_json(data_dir / "creators.json", default=[])
+        cases_path = data_dir / "cases.json"
+        creators_path = data_dir / "creators.json"
+        prev_cases_sig = _sig_str(cases_path)
+        prev_creators_sig = _sig_str(creators_path)
+        raw_cases = read_json(cases_path, default=[])
+        raw_creators = read_json(creators_path, default=[])
         cases = list(raw_cases) if isinstance(raw_cases, list) else []
         creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
-        # Pre-compute key to find existing
+        # Pre-compute key to find existing via cached lookup index (O(1))
         _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "", platform=record.get("platform") or "")
-
-        existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
+        note_idx_map = _get_lookup_index(cases_path, "note", cases)
+        existing_idx = note_idx_map.get(f"id:{probe_key}") if probe_key else None
+        if existing_idx is not None and (existing_idx >= len(cases) or cases[existing_idx].get("id") != probe_key):
+            existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
         existing = cases[existing_idx] if existing_idx is not None else None
 
         if scope_norm in avail_scopes:
@@ -1539,8 +1573,8 @@ def save_note_to_dir(
         else:
             cases.append(entry)
             action = "added"
-        atomic_json(data_dir / "cases.json", cases)
-        sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
+        atomic_json(cases_path, cases)
+        _upsert_sqlite_row(cfg, data_dir, "note", entry, prev_cases_sig, prev_creators_sig, cases, creators)
         _sync_workbench_upsert(data_dir, "materials", entry)
 
         raw_path = ""
@@ -1573,8 +1607,12 @@ def save_creator_to_dir(
 
     with data_lock(data_dir):
         ensure_tables(data_dir)
-        raw_cases = read_json(data_dir / "cases.json", default=[])
-        raw_creators = read_json(data_dir / "creators.json", default=[])
+        cases_path = data_dir / "cases.json"
+        creators_path = data_dir / "creators.json"
+        prev_cases_sig = _sig_str(cases_path)
+        prev_creators_sig = _sig_str(creators_path)
+        raw_cases = read_json(cases_path, default=[])
+        raw_creators = read_json(creators_path, default=[])
         cases = list(raw_cases) if isinstance(raw_cases, list) else []
         creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
@@ -1616,8 +1654,8 @@ def save_creator_to_dir(
         else:
             creators.append(entry)
             action = "added"
-        atomic_json(data_dir / "creators.json", creators)
-        sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
+        atomic_json(creators_path, creators)
+        _upsert_sqlite_row(cfg, data_dir, "creator", entry, prev_cases_sig, prev_creators_sig, cases, creators)
         _sync_workbench_upsert(data_dir, "creators", entry)
 
         raw_path = ""

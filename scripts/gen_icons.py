@@ -45,24 +45,35 @@ def blend(dst: tuple[float, float, float, float], src: tuple[float, float, float
     )
 
 
+def sdf_bookmark(nx: float, ny: float, ox: float, oy: float, bw: float, bh: float, notch: float) -> float:
+    x = nx - ox
+    y = ny - oy
+    d_box = sdf_round_rect(x, y, 0.0, 0.0, bw, bh, 0.105)
+    slope = (bh - notch) / bw
+    norm_v = math.hypot(1.0, slope)
+    v_y = notch + slope * abs(x)
+    d_above_v = (y - v_y) / norm_v
+    return max(d_box, d_above_v)
+
+
 def render_icon(size: int) -> bytearray:
     buf = bytearray(size * size * 4)
     c = size / 2.0
     pad = size * 0.055
     hw = c - pad
     radius = size * 0.24
-    aa = 0.42 if size <= 32 else 0.85
+    aa = 0.45 if size <= 32 else 0.85
     sub = 6 if size <= 32 else 4
     inv_sub2 = 1.0 / (sub * sub)
 
-    bw = 0.33
-    bh = 0.49
-    notch_y = 0.16
-    slope = (bh - notch_y) / bw
-    norm_v = math.hypot(1.0, slope)
+    # Variant A: ~65% bright Xiaohongshu red bg, ~22% crisp white bookmark, ~13% Douyin black offset layer & plus
+    bw = 0.34
+    bh = 0.50
+    notch_y = 0.145
     plus_arm = 0.165
-    plus_thick = 0.058 if size <= 32 else 0.050
+    plus_thick = 0.062 if size <= 32 else 0.052
     plus_r = plus_thick * 0.45
+    blk = (22 / 255.0, 24 / 255.0, 35 / 255.0)  # #161823
 
     for y in range(size):
         for x in range(size):
@@ -71,30 +82,39 @@ def render_icon(size: int) -> bytearray:
                 py = y + (sy + 0.5) / sub
                 ny = (py - c) / hw
                 t = max(0.0, min(1.0, (py + (x + 0.5) * 0.25) / (size * 1.25)))
-                r_bg = (255 * (1.0 - t) + 220 * t) / 255.0
-                g_bg = (52 * (1.0 - t) + 28 * t) / 255.0
-                b_bg = (84 * (1.0 - t) + 60 * t) / 255.0
+                # Bright Xiaohongshu red gradient (#FF3352 -> #ED173B)
+                r_bg = (255 * (1.0 - t) + 237 * t) / 255.0
+                g_bg = (51 * (1.0 - t) + 23 * t) / 255.0
+                b_bg = (82 * (1.0 - t) + 59 * t) / 255.0
                 for sx in range(sub):
                     px = x + (sx + 0.5) / sub
                     nx = (px - c) / hw
 
                     d_bg = sdf_round_rect(px, py, c, c, hw, hw, radius)
                     a_bg = max(0.0, min(1.0, 0.5 - d_bg / aa))
+                    if a_bg <= 0.0:
+                        continue
                     col = (r_bg, g_bg, b_bg, a_bg)
 
-                    d_box = sdf_round_rect(nx, ny, 0.0, 0.0, bw, bh, 0.095)
-                    v_y = notch_y + slope * abs(nx)
-                    d_above_v = (ny - v_y) / norm_v
-                    d_mark = max(d_box, d_above_v)
+                    # Douyin black offset shadow bookmark (bottom-right)
+                    d_sh = sdf_bookmark(nx, ny, 0.075, 0.065, bw, bh, notch_y)
+                    a_sh = max(0.0, min(1.0, 0.5 - (d_sh * hw) / aa))
+                    if a_sh > 0.0:
+                        col = blend(col, (blk[0], blk[1], blk[2], a_sh * 0.96 * a_bg))
 
-                    d_h = sdf_round_rect(nx, ny, 0.0, -0.11, plus_arm, plus_thick, plus_r)
-                    d_v = sdf_round_rect(nx, ny, 0.0, -0.11, plus_thick, plus_arm, plus_r)
+                    # Crisp white main bookmark (shifted slightly top-left to balance)
+                    d_bm = sdf_bookmark(nx, ny, -0.035, -0.03, bw, bh, notch_y)
+                    a_bm = max(0.0, min(1.0, 0.5 - (d_bm * hw) / aa))
+                    if a_bm > 0.0:
+                        col = blend(col, (1.0, 1.0, 1.0, a_bm * a_bg))
+
+                    # Sharp Douyin black plus inside the white bookmark
+                    d_h = sdf_round_rect(nx, ny, -0.035, -0.14, plus_arm, plus_thick, plus_r)
+                    d_v = sdf_round_rect(nx, ny, -0.035, -0.14, plus_thick, plus_arm, plus_r)
                     d_plus = min(d_h, d_v)
-                    d_final = max(d_mark, -d_plus)
-
-                    a_mark = max(0.0, min(1.0, 0.5 - (d_final * hw) / aa))
-                    if a_mark > 0.0 and a_bg > 0.0:
-                        col = blend(col, (1.0, 1.0, 1.0, a_mark * 0.995 * a_bg))
+                    a_plus = max(0.0, min(1.0, 0.5 - (d_plus * hw) / aa))
+                    if a_plus > 0.0 and a_bm > 0.0:
+                        col = blend(col, (blk[0], blk[1], blk[2], a_plus * a_bm * a_bg))
 
                     a_acc += col[3]
                     r_acc += col[0] * col[3]

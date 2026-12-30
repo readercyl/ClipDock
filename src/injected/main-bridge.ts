@@ -8,10 +8,11 @@ import {
 import { buildSignedXhsHeaders } from "./xhs-sign"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
-const MAX_CACHED_NOTES = 40
-const MAX_CACHED_BLOGGERS = 20
+const MAX_CACHED_NOTES = 80
+const MAX_CACHED_BLOGGERS = 30
 const FALLBACK_COOLDOWN_MS = 3000
 const CIRCUIT_BREAK_MS = 60000
+const ACTIVE_FETCH_TIMEOUT_MS = 8000
 
 interface BridgeState {
   notes: Map<string, Record<string, unknown>>
@@ -19,6 +20,7 @@ interface BridgeState {
   failedFallbackIds: Set<string>
   lastActiveFetchAt: number
   circuitOpenUntil: number
+  circuitReason: string
 }
 
 const cache: BridgeState = {
@@ -26,8 +28,11 @@ const cache: BridgeState = {
   bloggers: new Map(),
   failedFallbackIds: new Set(),
   lastActiveFetchAt: 0,
-  circuitOpenUntil: 0
+  circuitOpenUntil: 0,
+  circuitReason: ""
 }
+
+const inflightRequests = new Map<string, Promise<Record<string, unknown> | null>>()
 
 function setBoundedCache(map: Map<string, Record<string, unknown>>, key: string, val: Record<string, unknown>, max: number): void {
   if (!key) return
@@ -40,24 +45,94 @@ function setBoundedCache(map: Map<string, Record<string, unknown>>, key: string,
   }
 }
 
-function canAttemptActiveFallback(key: string): boolean {
-  const now = Date.now()
-  if (cache.failedFallbackIds.has(key)) return false
-  if (now < cache.circuitOpenUntil) return false
-  if (now - cache.lastActiveFetchAt < FALLBACK_COOLDOWN_MS) return false
-  cache.lastActiveFetchAt = now
-  return true
+function mergeCachedRecord(
+  map: Map<string, Record<string, unknown>>,
+  key: string,
+  incoming: Record<string, unknown>,
+  max: number
+): void {
+  if (!key || !incoming || typeof incoming !== "object") return
+  const prev = map.get(key)
+  const merged = prev ? mergeDefinedRecord(prev, incoming) || incoming : incoming
+  setBoundedCache(map, key, merged, max)
 }
 
-function tripFallbackFailure(key: string, status?: number): void {
+function hasVisibleXhsCaptcha(): boolean {
+  try {
+    const el = document.querySelector(
+      ".reds-modal.captcha, [class*='captcha-modal'], #red-captcha, .captcha-container"
+    ) as HTMLElement | null
+    if (!el) return false
+    const style = window.getComputedStyle(el)
+    return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0
+  } catch {
+    return false
+  }
+}
+
+function openCircuit(reason: string): void {
+  cache.circuitOpenUntil = Date.now() + CIRCUIT_BREAK_MS
+  cache.circuitReason = reason
+}
+
+function checkXhsRiskStatus(status: number): string {
+  if (status === 461 || status === 471) return "触发小红书验证码风控，已暂停主动补拉 60 秒，请先手动完成验证"
+  if (status === 429) return "小红书请求过于频繁（429），已暂停主动补拉 60 秒"
+  if (status === 406) return "小红书风控拦截（406），已暂停主动补拉 60 秒，请刷新页面后重试"
+  if (status === 403) return "小红书拒绝访问（403），已暂停主动补拉 60 秒"
+  return ""
+}
+
+function checkXhsRiskBody(payload: Record<string, unknown> | null): string {
+  if (!payload || payload.success !== false) return ""
+  const code = Number(payload.code || 0)
+  if (code === -100 || code === -101) return "请先登录小红书账号后再采集"
+  if (code === 300011 || code === 300012 || code === 300013) return "触发小红书账号风控限制，已暂停主动补拉 60 秒"
+  if (code === 461 || code === 471) return "触发小红书验证码风控，已暂停主动补拉 60 秒"
+  return ""
+}
+
+function canAttemptActiveFallback(key: string): { ok: boolean; reason?: string } {
+  const now = Date.now()
+  if (hasVisibleXhsCaptcha()) {
+    const reason = "检测到小红书验证码弹窗，请先手动完成验证后再采集"
+    openCircuit(reason)
+    return { ok: false, reason }
+  }
+  if (now < cache.circuitOpenUntil) {
+    return { ok: false, reason: cache.circuitReason || "小红书接口冷却中，请稍后再试" }
+  }
+  if (cache.failedFallbackIds.has(key)) return { ok: false }
+  if (now - cache.lastActiveFetchAt < FALLBACK_COOLDOWN_MS) return { ok: false }
+  cache.lastActiveFetchAt = now
+  return { ok: true }
+}
+
+function tripFallbackFailure(key: string, status?: number, reason?: string): void {
   cache.failedFallbackIds.add(key)
-  if (cache.failedFallbackIds.size > 60) {
+  if (cache.failedFallbackIds.size > 80) {
     const first = cache.failedFallbackIds.values().next().value
     if (first !== undefined) cache.failedFallbackIds.delete(first)
   }
-  if (status === 403 || status === 406 || status === 429 || status === 461 || status === 471) {
-    cache.circuitOpenUntil = Date.now() + CIRCUIT_BREAK_MS
+  const statusReason = status ? checkXhsRiskStatus(status) : ""
+  if (reason || statusReason) {
+    openCircuit(reason || statusReason)
   }
+}
+
+function runSingleflight(
+  key: string,
+  task: () => Promise<Record<string, unknown> | null>
+): Promise<Record<string, unknown> | null> {
+  const existing = inflightRequests.get(key)
+  if (existing) return existing
+  const promise = task().finally(() => {
+    if (inflightRequests.get(key) === promise) {
+      inflightRequests.delete(key)
+    }
+  })
+  inflightRequests.set(key, promise)
+  return promise
 }
 
 function getWin(): Record<string, unknown> {
@@ -73,8 +148,23 @@ function tryJsonParse(raw: string): Record<string, unknown> | null {
   }
 }
 
+function ingestNoteEntry(item: unknown): void {
+  if (!item || typeof item !== "object") return
+  const rec = item as Record<string, unknown>
+  const card = (rec.note_card || rec.noteCard || rec) as Record<string, unknown>
+  const nid = String(card?.note_id || card?.noteId || rec.id || "").trim()
+  if (nid && card && typeof card === "object") {
+    mergeCachedRecord(cache.notes, nid, card, MAX_CACHED_NOTES)
+  }
+}
+
 function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | null): void {
   if (!payload) return
+  const bodyRisk = checkXhsRiskBody(payload)
+  if (bodyRisk) {
+    openCircuit(bodyRisk)
+    return
+  }
   let pathname = ""
   let searchParams: URLSearchParams | null = null
   try {
@@ -87,22 +177,31 @@ function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | nul
 
   const data = (payload.data || payload) as Record<string, unknown>
 
-  if (pathname === "/api/sns/web/v1/feed") {
-    const items = Array.isArray(data.items) ? (data.items as Array<Record<string, unknown>>) : []
-    for (const item of items) {
-      const card = (item?.note_card || item?.noteCard || item) as Record<string, unknown>
-      const nid = String(card?.note_id || card?.noteId || item?.id || "").trim()
-      if (nid && card && typeof card === "object") {
-        setBoundedCache(cache.notes, nid, card, MAX_CACHED_NOTES)
-      }
-    }
+  if (
+    pathname === "/api/sns/web/v1/feed" ||
+    pathname === "/api/sns/web/v1/homefeed" ||
+    pathname === "/api/sns/web/v1/search/notes"
+  ) {
+    const items = Array.isArray(data.items) ? data.items : []
+    for (const item of items) ingestNoteEntry(item)
+    return
+  }
+
+  if (
+    pathname === "/api/sns/web/v1/user_posted" ||
+    pathname === "/api/sns/web/v1/note/user/posted" ||
+    pathname === "/api/sns/web/v2/note/collect/page" ||
+    pathname === "/api/sns/web/v2/note/like/page"
+  ) {
+    const notes = Array.isArray(data.notes) ? data.notes : []
+    for (const item of notes) ingestNoteEntry(item)
     return
   }
 
   if (pathname === "/api/sns/web/v1/user/otherinfo") {
     const uid = String(searchParams?.get("target_user_id") || "").trim()
     if (uid && data && typeof data === "object" && (data.basic_info || data.basicInfo || data.interactions)) {
-      setBoundedCache(cache.bloggers, uid, data, MAX_CACHED_BLOGGERS)
+      mergeCachedRecord(cache.bloggers, uid, data, MAX_CACHED_BLOGGERS)
     }
   }
 }
@@ -117,15 +216,25 @@ function installNetworkHooks(): void {
     window.fetch = async function (...args: Parameters<typeof fetch>): Promise<Response> {
       const res = await origFetch.apply(this, args)
       try {
-        const reqUrl = typeof args[0] === "string" ? args[0] : (args[0] as Request)?.url || ""
+        const reqUrl =
+          typeof args[0] === "string"
+            ? args[0]
+            : args[0] instanceof URL
+              ? args[0].toString()
+              : (args[0] as Request)?.url || ""
         if (reqUrl.includes("/api/sns/web/")) {
-          const ct = res.headers.get("content-type") || ""
-          if (ct.includes("application/json")) {
-            void res
-              .clone()
-              .text()
-              .then((t) => ingestApiPayload(reqUrl, tryJsonParse(t)))
-              .catch(() => {})
+          const statusRisk = checkXhsRiskStatus(res.status)
+          if (statusRisk) {
+            openCircuit(statusRisk)
+          } else {
+            const ct = res.headers.get("content-type") || ""
+            if (ct.includes("application/json")) {
+              void res
+                .clone()
+                .text()
+                .then((t) => ingestApiPayload(reqUrl, tryJsonParse(t)))
+                .catch(() => {})
+            }
           }
         }
       } catch {
@@ -155,6 +264,11 @@ function installNetworkHooks(): void {
         "load",
         () => {
           try {
+            const statusRisk = checkXhsRiskStatus(this.status)
+            if (statusRisk) {
+              openCircuit(statusRisk)
+              return
+            }
             if (this.responseType === "" || this.responseType === "text") {
               ingestApiPayload(this._rcUrl || "", tryJsonParse(this.responseText || ""))
             }
@@ -169,11 +283,45 @@ function installNetworkHooks(): void {
   }
 }
 
-function readInitialState(): Record<string, unknown> | null {
+function readRawInitialState(): Record<string, unknown> | null {
   const win = getWin()
   const state = win.__INITIAL_STATE__
   if (!state || typeof state !== "object") return null
-  return unwrapVueState(state as Record<string, unknown>)
+  return state as Record<string, unknown>
+}
+
+function unwrapVueSlice(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object") return null
+  const unwrapped = unwrapVueState(raw)
+  return unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)
+    ? (unwrapped as Record<string, unknown>)
+    : null
+}
+
+function readNoteFromInitialState(noteId: string): Record<string, unknown> | null {
+  const state = readRawInitialState()
+  const noteSlice = state?.note as Record<string, unknown> | undefined
+  const rawMap = noteSlice?.noteDetailMap
+  const mapObj =
+    rawMap && typeof rawMap === "object" && "value" in (rawMap as Record<string, unknown>) && (rawMap as Record<string, unknown>).__v_isRef === true
+      ? ((rawMap as Record<string, unknown>).value as Record<string, unknown> | undefined)
+      : rawMap && typeof rawMap === "object" && "_rawValue" in (rawMap as Record<string, unknown>)
+        ? ((rawMap as Record<string, unknown>)._rawValue as Record<string, unknown> | undefined)
+        : (rawMap as Record<string, unknown> | undefined)
+  const entry = mapObj?.[noteId] as Record<string, unknown> | undefined
+  return unwrapVueSlice(entry?.note)
+}
+
+function readCreatorFromInitialState(): Record<string, unknown> | null {
+  const state = readRawInitialState()
+  const userSlice = state?.user as Record<string, unknown> | undefined
+  return unwrapVueSlice(userSlice?.userPageData)
+}
+
+function readUserInfoFromInitialState(): Record<string, unknown> | null {
+  const state = readRawInitialState()
+  const userSlice = state?.user as Record<string, unknown> | undefined
+  return unwrapVueSlice(userSlice?.userInfo)
 }
 
 function extractInitialStateFromHtml(html: string): Record<string, unknown> | null {
@@ -221,16 +369,30 @@ function hasMediaInRawNote(note: Record<string, unknown> | null | undefined): bo
   return Boolean(cover && (cover.url_default || cover.url || cover.url_pre))
 }
 
-async function fetchSsrState(targetUrl: string): Promise<Record<string, unknown> | null> {
+async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = ACTIVE_FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch(targetUrl, {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function fetchSsrState(targetUrl: string, breakerKey?: string): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetchWithTimeout(targetUrl, {
       credentials: "include",
       headers: { Accept: "text/html,application/xhtml+xml" }
     })
-    if (!res.ok) return null
+    if (!res.ok) {
+      if (breakerKey) tripFallbackFailure(breakerKey, res.status)
+      return null
+    }
     const html = await res.text()
     return extractInitialStateFromHtml(html)
   } catch {
+    if (breakerKey) tripFallbackFailure(breakerKey)
     return null
   }
 }
@@ -248,7 +410,7 @@ async function fetchSignedWebApi(
     const baseUrl = location.hostname.includes("rednote.com")
       ? "https://webapi.rednote.com"
       : "https://edith.xiaohongshu.com"
-    const res = await fetch(`${baseUrl}${apiPathWithQuery}`, {
+    const res = await fetchWithTimeout(`${baseUrl}${apiPathWithQuery}`, {
       method,
       credentials: "include",
       headers,
@@ -260,7 +422,7 @@ async function fetchSignedWebApi(
     }
     const json = (await res.json()) as Record<string, unknown>
     if (json && json.success === false) {
-      if (breakerKey) tripFallbackFailure(breakerKey, Number(json.code || 0) || 406)
+      if (breakerKey) tripFallbackFailure(breakerKey, Number(json.code || 0) || 406, checkXhsRiskBody(json))
       return null
     }
     return (json.data || json) as Record<string, unknown>
@@ -282,9 +444,30 @@ function mergeDefinedRecord(
   for (const [k, v] of Object.entries(o)) {
     if (v === undefined || v === null || v === "") continue
     if (Array.isArray(v) && v.length === 0 && Array.isArray(out[k]) && (out[k] as unknown[]).length > 0) continue
+    if (
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      typeof out[k] === "object" &&
+      out[k] !== null &&
+      !Array.isArray(out[k])
+    ) {
+      out[k] = mergeDefinedRecord(out[k] as Record<string, unknown>, v as Record<string, unknown>)
+      continue
+    }
     out[k] = v
   }
   return out
+}
+
+function isCompleteNoteRecord(note: Record<string, unknown> | null | undefined): boolean {
+  if (!note || typeof note !== "object") return false
+  const n = normalizeKeysToSnakeCase(note) as Record<string, unknown>
+  const interact = (n.interact_info || {}) as Record<string, unknown>
+  const hasDetailInteract =
+    interact.collected_count !== undefined ||
+    interact.comment_count !== undefined ||
+    interact.share_count !== undefined
+  return Boolean((typeof n.desc === "string" && n.desc.length > 0) || n.time !== undefined || hasDetailInteract)
 }
 
 function hasXhsSigning(): boolean {
@@ -300,47 +483,50 @@ function isCreatorStateMatching(pageData: Record<string, unknown>, userId: strin
 }
 
 async function resolveRawNote(noteId: string, allowNetwork = true): Promise<Record<string, unknown> | null> {
-  const state = readInitialState()
-  const noteMap = ((state?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
-    {}) as Record<string, Record<string, unknown>>
-  const rawStateNote = noteMap[noteId]?.note
-  const fromState =
-    rawStateNote && typeof rawStateNote === "object" ? (rawStateNote as Record<string, unknown>) : null
+  const fromState = readNoteFromInitialState(noteId)
   const fromCache = cache.notes.get(noteId) || null
   let baseNote = mergeDefinedRecord(fromCache, fromState)
 
-  if (!baseNote && allowNetwork && canAttemptActiveFallback(`note:${noteId}`)) {
-    if (hasXhsSigning()) {
-      const sp = new URLSearchParams(location.search)
-      const feedData = await fetchSignedWebApi(
-        "/api/sns/web/v1/feed",
-        "POST",
-        {
-          source_note_id: noteId,
-          image_formats: ["jpg", "webp", "avif"],
-          extra: { need_body_topic: "1" },
-          xsec_source: sp.get("xsec_source") || "pc_feed",
-          xsec_token: sp.get("xsec_token") || ""
-        },
-        `note:${noteId}`
-      )
-      const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
-      const card = feedItems[0]?.note_card || feedItems[0]?.noteCard
-      if (card && typeof card === "object") {
-        baseNote = card as Record<string, unknown>
-        setBoundedCache(cache.notes, noteId, baseNote, MAX_CACHED_NOTES)
+  const needFallback = !baseNote || !isCompleteNoteRecord(baseNote)
+  if (needFallback && allowNetwork) {
+    const fetched = await runSingleflight(`note:${noteId}`, async () => {
+      const gate = canAttemptActiveFallback(`note:${noteId}`)
+      if (!gate.ok) return null
+      if (hasXhsSigning()) {
+        const sp = new URLSearchParams(location.search)
+        const feedData = await fetchSignedWebApi(
+          "/api/sns/web/v1/feed",
+          "POST",
+          {
+            source_note_id: noteId,
+            image_formats: ["jpg", "webp", "avif"],
+            extra: { need_body_topic: "1" },
+            xsec_source: sp.get("xsec_source") || "pc_feed",
+            xsec_token: sp.get("xsec_token") || ""
+          },
+          `note:${noteId}`
+        )
+        const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
+        const card = feedItems[0]?.note_card || feedItems[0]?.noteCard
+        if (card && typeof card === "object") {
+          mergeCachedRecord(cache.notes, noteId, card as Record<string, unknown>, MAX_CACHED_NOTES)
+          return cache.notes.get(noteId) || (card as Record<string, unknown>)
+        }
+        return null
       }
-    } else {
-      const ssr = await fetchSsrState(location.href)
+      const ssr = await fetchSsrState(location.href, `note:${noteId}`)
       const ssrMap = ((ssr?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
         {}) as Record<string, Record<string, unknown>>
       const ssrNote = ssrMap[noteId]?.note
       if (ssrNote && typeof ssrNote === "object") {
-        baseNote = ssrNote as Record<string, unknown>
-        setBoundedCache(cache.notes, noteId, baseNote, MAX_CACHED_NOTES)
-      } else {
-        tripFallbackFailure(`note:${noteId}`)
+        mergeCachedRecord(cache.notes, noteId, ssrNote as Record<string, unknown>, MAX_CACHED_NOTES)
+        return cache.notes.get(noteId) || (ssrNote as Record<string, unknown>)
       }
+      tripFallbackFailure(`note:${noteId}`)
+      return null
+    })
+    if (fetched) {
+      baseNote = mergeDefinedRecord(baseNote, fetched)
     }
   }
 
@@ -362,53 +548,49 @@ async function resolveRawBlogger(
   const cached = cache.bloggers.get(userId)
   if (cached && Object.keys(cached).length > 0) return cached
 
-  const state = readInitialState()
   const pathInfo = normalizeXhsIdFromUrl(location.href)
   if (pathInfo.kind === "creator" && pathInfo.id === userId) {
-    const pageData = (state?.user as Record<string, unknown> | undefined)?.userPageData
-    if (
-      pageData &&
-      typeof pageData === "object" &&
-      Object.keys(pageData).length > 0 &&
-      isCreatorStateMatching(pageData as Record<string, unknown>, userId)
-    ) {
-      setBoundedCache(cache.bloggers, userId, pageData as Record<string, unknown>, MAX_CACHED_BLOGGERS)
-      return pageData as Record<string, unknown>
+    const pageData = readCreatorFromInitialState()
+    if (pageData && Object.keys(pageData).length > 0 && isCreatorStateMatching(pageData, userId)) {
+      mergeCachedRecord(cache.bloggers, userId, pageData, MAX_CACHED_BLOGGERS)
+      return cache.bloggers.get(userId) || pageData
     }
   }
 
-  if (!allowNetwork || !canAttemptActiveFallback(`creator:${userId}`)) return null
+  if (!allowNetwork) return null
 
-  if (hasXhsSigning()) {
-    const apiData = await fetchSignedWebApi(
-      `/api/sns/web/v1/user/otherinfo?target_user_id=${encodeURIComponent(userId)}`,
-      "GET",
-      undefined,
-      `creator:${userId}`
-    )
-    if (apiData && (apiData.basic_info || apiData.basicInfo || apiData.interactions)) {
-      setBoundedCache(cache.bloggers, userId, apiData, MAX_CACHED_BLOGGERS)
-      return apiData
+  return runSingleflight(`creator:${userId}`, async () => {
+    const gate = canAttemptActiveFallback(`creator:${userId}`)
+    if (!gate.ok) return null
+
+    if (hasXhsSigning()) {
+      const apiData = await fetchSignedWebApi(
+        `/api/sns/web/v1/user/otherinfo?target_user_id=${encodeURIComponent(userId)}`,
+        "GET",
+        undefined,
+        `creator:${userId}`
+      )
+      if (apiData && (apiData.basic_info || apiData.basicInfo || apiData.interactions)) {
+        mergeCachedRecord(cache.bloggers, userId, apiData, MAX_CACHED_BLOGGERS)
+        return cache.bloggers.get(userId) || apiData
+      }
+      return null
     }
+
+    const targetUrl = profileUrlHint || `${location.origin}/user/profile/${userId}`
+    const ssr = await fetchSsrState(targetUrl, `creator:${userId}`)
+    const ssrPageData = (ssr?.user as Record<string, unknown> | undefined)?.userPageData
+    if (ssrPageData && typeof ssrPageData === "object" && Object.keys(ssrPageData).length > 0) {
+      mergeCachedRecord(cache.bloggers, userId, ssrPageData as Record<string, unknown>, MAX_CACHED_BLOGGERS)
+      return cache.bloggers.get(userId) || (ssrPageData as Record<string, unknown>)
+    }
+    tripFallbackFailure(`creator:${userId}`)
     return null
-  }
-
-  const targetUrl = profileUrlHint || `${location.origin}/user/profile/${userId}`
-  const ssr = await fetchSsrState(targetUrl)
-  const ssrPageData = (ssr?.user as Record<string, unknown> | undefined)?.userPageData
-  if (ssrPageData && typeof ssrPageData === "object" && Object.keys(ssrPageData).length > 0) {
-    setBoundedCache(cache.bloggers, userId, ssrPageData as Record<string, unknown>, MAX_CACHED_BLOGGERS)
-    return ssrPageData as Record<string, unknown>
-  }
-  tripFallbackFailure(`creator:${userId}`)
-  return null
+  })
 }
 
 function isGuestSession(): boolean {
-  const state = readInitialState()
-  const userInfo = (state?.user as Record<string, unknown> | undefined)?.userInfo as
-    | Record<string, unknown>
-    | undefined
+  const userInfo = readUserInfoFromInitialState()
   return Boolean(userInfo?.guest)
 }
 
@@ -545,6 +727,9 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
     if (!noteId) throw new Error("未识别到当前小红书笔记 ID")
     const rawNote = (await resolveRawNote(noteId, true)) || scrapeFallbackNoteFromDom(noteId)
     if (!rawNote) {
+      if (Date.now() < cache.circuitOpenUntil && cache.circuitReason) {
+        throw new Error(cache.circuitReason)
+      }
       throw new Error(isGuestSession() ? "请先登录小红书账号后再采集" : "未获取到笔记数据，请刷新页面后重试")
     }
     return extractNoteRecord({
@@ -559,6 +744,9 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
     if (!userId) throw new Error("未识别到当前博主 ID")
     const rawBlogger = (await resolveRawBlogger(userId, location.href, true)) || scrapeFallbackBloggerFromDom(userId)
     if (!rawBlogger) {
+      if (Date.now() < cache.circuitOpenUntil && cache.circuitReason) {
+        throw new Error(cache.circuitReason)
+      }
       throw new Error(isGuestSession() ? "请先登录小红书账号后再采集" : "未获取到博主数据，请刷新页面后重试")
     }
     return extractBloggerRecord({

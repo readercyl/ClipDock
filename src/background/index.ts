@@ -319,7 +319,7 @@ async function runPeriodicUpdateCheck(): Promise<UpdateInfo | undefined> {
     if (update) {
       await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: update })
       await chrome.action.setBadgeText({ text: "NEW" })
-      await chrome.action.setBadgeBackgroundColor({ color: "#E8354D" })
+      await chrome.action.setBadgeBackgroundColor({ color: "#FF2442" })
     } else {
       await chrome.storage.local.remove(STORAGE_UPDATE_KEY)
       await chrome.action.setBadgeText({ text: "" })

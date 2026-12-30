@@ -40,6 +40,37 @@ export function normalizeDouyinIdFromUrl(urlStr: string): {
   return { kind: "unknown", id: "" }
 }
 
+/**
+ * Detect the currently playing aweme_id on Douyin feed pages where the URL
+ * stays unchanged (e.g. /?recommend=1, /, /follow, /friend).
+ * Avoids matching small thumbnail cards on grid pages such as /jingxuan.
+ */
+export function detectActiveDouyinFeedIdFromDom(doc: Document = document): string {
+  const active = doc.querySelector('[data-e2e="feed-active-video"]')
+  if (active) {
+    const vid = (active.getAttribute("data-e2e-vid") || "").trim()
+    if (/^\d{10,25}$/.test(vid)) return vid
+    const innerVid = (active.querySelector("[data-e2e-vid]")?.getAttribute("data-e2e-vid") || "").trim()
+    if (/^\d{10,25}$/.test(innerVid)) return innerVid
+    const link = active.querySelector('a[href*="/video/"], a[href*="/note/"]') as HTMLAnchorElement | null
+    const m = link?.getAttribute("href")?.match(/\/(?:video|note)\/(\d{10,25})/)
+    if (m?.[1]) return m[1]
+  }
+
+  const vw = typeof window !== "undefined" ? window.innerWidth || 0 : 0
+  const vh = typeof window !== "undefined" ? window.innerHeight || 0 : 0
+  const candidates = doc.querySelectorAll("[data-e2e-vid]")
+  for (const el of candidates) {
+    const vid = (el.getAttribute("data-e2e-vid") || "").trim()
+    if (!/^\d{10,25}$/.test(vid)) continue
+    const rect = el.getBoundingClientRect()
+    if (vw > 0 && vh > 0 && rect.width > vw * 0.4 && rect.height > vh * 0.4 && rect.bottom > 80 && rect.top < vh - 80) {
+      return vid
+    }
+  }
+  return ""
+}
+
 export function extractDouyinTitleFromDesc(desc: string, maxLen = 60): string {
   const lines = String(desc || "")
     .split(/\r?\n/)
