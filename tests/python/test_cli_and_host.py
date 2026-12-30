@@ -546,13 +546,30 @@ class TestRedClipperCli(unittest.TestCase):
         db_path = self.data_dir / "clipdock.db"
         self.assertTrue(db_path.is_file())
 
-        qres = self.rc.query_sqlite_readonly(
+        # Verify WAL mode is active and incremental note upsert keeps SQLite consistent
+        import sqlite3
+        with sqlite3.connect(str(db_path)) as conn:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            self.assertEqual(str(mode).lower(), "wal")
+
+        upd = self.rc.save_note_to_dir(
+            cfg,
+            {
+                "note_id": "6a9d6e5700000000250376e1",
+                "title": "SQLite 爆款测试",
+                "liked_count": 5600,
+                "share_count": 111,
+            },
+            scope_choice="auto",
+        )
+        self.assertEqual(upd["action"], "updated")
+        qres_upd = self.rc.query_sqlite_readonly(
             cfg, "SELECT id, title, likes, shares, account_scope FROM notes WHERE likes >= 4000;"
         )
-        self.assertEqual(qres["count"], 1)
-        self.assertEqual(qres["rows"][0]["likes"], 4200)
-        self.assertEqual(qres["rows"][0]["shares"], 88)
-        self.assertEqual(qres["rows"][0]["account_scope"], "主号")
+        self.assertEqual(qres_upd["count"], 1)
+        self.assertEqual(qres_upd["rows"][0]["likes"], 5600)
+        self.assertEqual(qres_upd["rows"][0]["shares"], 111)
+        self.assertEqual(qres_upd["rows"][0]["account_scope"], "主号")
 
         # Reject destructive SQL statements
         with self.assertRaises(ValueError):

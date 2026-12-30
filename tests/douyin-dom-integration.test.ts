@@ -164,4 +164,88 @@ describe("douyin recommend feed integration", () => {
     expect(note.duration).toBe(42)
     expect(stubFetch).toHaveBeenCalledTimes(1)
   })
+
+  it("filters live rooms from tab/feed and preserves fuller aweme fields during merge", async () => {
+    const win = window as unknown as Record<string, unknown>
+    win.__clipdockDyHooked = false
+    const stubFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const u = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+      if (u.includes("/aweme/v1/web/aweme/detail")) {
+        return new Response(
+          JSON.stringify({
+            status_code: 0,
+            aweme_detail: {
+              aweme_id: "7456123456789022222",
+              media_type: 0,
+              desc: "完整详情文案",
+              duration: 50000,
+              author: { sec_uid: "MS4wLjABAAAAmerge", nickname: "作者A" },
+              statistics: { digg_count: 500, collect_count: 200, comment_count: 30, share_count: 9 },
+              video: { play_addr: { url_list: ["https://v26-web.douyinvod.com/full.mp4"] } }
+            }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      }
+      if (u.includes("/aweme/v1/web/tab/feed")) {
+        return new Response(
+          JSON.stringify({
+            status_code: 0,
+            aweme_list: [
+              // Live room must be skipped
+              { aweme_id: "7456123456789033333", aweme_type: 101, desc: "直播间不应入缓存" },
+              // Thinner entry for same aweme must not wipe out existing fuller fields
+              {
+                aweme_id: "7456123456789022222",
+                media_type: 0,
+                desc: "",
+                author: { nickname: "作者A" },
+                statistics: { digg_count: 505 }
+              }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      }
+      return new Response("{}", { status: 404 })
+    })
+    vi.stubGlobal("fetch", stubFetch)
+    await import("../src/injected/douyin-bridge")
+
+    await fetch("https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7456123456789022222")
+    await new Promise((r) => setTimeout(r, 20))
+    await fetch("https://www.douyin.com/aweme/v1/web/tab/feed")
+    await new Promise((r) => setTimeout(r, 20))
+
+    const callBridge = (action: string, payload: Record<string, unknown> = {}) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const rid = `${action}-${Math.random()}`
+        const handler = (event: MessageEvent) => {
+          const d = event.data as Record<string, unknown> | null
+          if (d && d.channel === "REDCLIPPER_BRIDGE_V1" && d.direction === "to-isolated" && d.requestId === rid) {
+            window.removeEventListener("message", handler)
+            resolve(d)
+          }
+        }
+        window.addEventListener("message", handler)
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { channel: "REDCLIPPER_BRIDGE_V1", direction: "to-main", requestId: rid, action, payload },
+            origin: window.location.origin,
+            source: window
+          })
+        )
+      })
+
+    const mergedRes = await callBridge("EXTRACT_NOTE", { noteId: "7456123456789022222" })
+    expect(mergedRes.ok).toBe(true)
+    const note = mergedRes.data as Record<string, unknown>
+    expect(note.content).toBe("完整详情文案")
+    expect(note.collected_count).toBe(200)
+    expect(note.liked_count).toBe(505)
+    expect(note.video_play_url).toBe("https://v26-weba.douyinvod.com/full.mp4")
+
+    const liveRes = await callBridge("EXTRACT_NOTE", { noteId: "7456123456789033333" })
+    expect(liveRes.ok).toBe(false)
+  })
 })
