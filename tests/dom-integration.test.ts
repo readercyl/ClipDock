@@ -168,7 +168,8 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(shadowStyle).toContain("flex-wrap: nowrap;")
     expect(shadowStyle).toContain("border-radius: 999px;")
     expect(shadowStyle).toContain("#FF2442")
-    expect(shadowStyle).toContain("rgba(22,24,35,0.94)")
+    expect(shadowStyle).toContain("rgba(255,255,255,0.96)")
+    expect(shadowStyle).toContain("color: #161823;")
 
     // Manual right-edge hide/expand toggle works without auto-hiding
     const wrapEl = noteHost?.shadowRoot?.querySelector("#rc-wrap") as HTMLElement | null
